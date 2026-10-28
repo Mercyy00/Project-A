@@ -20,10 +20,11 @@ import socket
 import subprocess
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
+import uuid
 import webbrowser
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -164,6 +165,39 @@ async def _broadcast_hud_proactive_alert(alert_data: Dict[str, Any]) -> None:
         _active_hud_websockets.discard(ws)
 
 
+UPLOAD_DIR: Path = (Path("workspace") / "uploads").resolve()
+MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+BLOCKED_EXT: set[str] = {".exe", ".bat", ".cmd", ".ps1", ".msi", ".dll", ".scr", ".vbs", ".js.exe"}
+
+
+def cleanup_old_uploads(max_age_seconds: int = 86400) -> None:
+    """Clean up uploaded attachment files older than 24 hours on server boot."""
+    try:
+        if not UPLOAD_DIR.exists():
+            return
+        now = time.time()
+        for item in UPLOAD_DIR.iterdir():
+            if item.is_file():
+                try:
+                    if (now - item.stat().st_mtime) > max_age_seconds:
+                        item.unlink(missing_ok=True)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _valid_attachments(items: list) -> List[str]:
+    """Only accept paths that resolve inside workspace/uploads/."""
+    ok: List[str] = []
+    for it in items or []:
+        raw = it.get("path", "") if isinstance(it, dict) else str(it)
+        p = Path(str(raw)).resolve()
+        if p.is_file() and UPLOAD_DIR in p.parents:
+            ok.append(str(p))
+    return ok
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager handling database setup and proactive background scheduler on boot."""
@@ -172,6 +206,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         print(f"[ERROR] Failed to initialize SQLite database during startup: {exc}")
         raise exc
+
+    # Clean up uploaded files older than 24 hours
+    cleanup_old_uploads()
 
     # Start Proactive Scheduler and Hardware Watchdog
     try:
@@ -226,6 +263,32 @@ app.mount("/workspace", StaticFiles(directory="workspace"), name="workspace")
 temp_vision_dir = Path("temp_vision")
 temp_vision_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/temp_vision", StaticFiles(directory="temp_vision"), name="temp_vision")
+
+
+@app.post("/api/upload")
+async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
+    """Save an attachment safely into workspace/uploads/."""
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix in BLOCKED_EXT:
+        raise HTTPException(status_code=400, detail="This file type is not allowed")
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^\w\-]", "_", Path(file.filename or "file").stem)[:40]
+    dest = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}_{safe_stem}{suffix}"
+    size = 0
+    with open(dest, "wb") as out:
+        while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                out.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(status_code=413, detail="File too large (max 25 MB)")
+            out.write(chunk)
+    return {
+        "name": file.filename,
+        "path": str(dest),
+        "size": size,
+        "mime": file.content_type,
+    }
 
 
 @app.get("/health", status_code=status.HTTP_200_OK)
@@ -500,6 +563,7 @@ class ChatPayload(BaseModel):
     prompt: Optional[str] = Field(None, description="Directive prompt alias")
     message: Optional[str] = Field(None, description="Directive message alias")
     mode: str = Field("normal", description="Operating mode")
+    attachments: Optional[List[Any]] = Field(None, description="Uploaded file attachment list")
 
 
 @app.post("/api/chat")
@@ -507,10 +571,12 @@ async def http_chat(payload: ChatPayload) -> Dict[str, Any]:
     """Execute chat directive via HTTP fallback when WebSocket is offline."""
     try:
         from core.service import handle_text
+        valid_atts = _valid_attachments(payload.attachments or [])
         result = await handle_text(
             payload.text or payload.prompt or payload.message or "",
             source="ui_http",
             mode=payload.mode,
+            attachments=valid_atts or None,
         )
         if result.get("text", "").startswith("Subsystem execution error:"):
             raise HTTPException(
@@ -2547,11 +2613,13 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
             elif action == "chat":
                 user_text = (payload.get("text") or payload.get("prompt") or payload.get("query") or "").strip()
                 mode = payload.get("mode", "normal")
-                if not user_text:
+                raw_attachments = payload.get("attachments", [])
+                attachments = _valid_attachments(raw_attachments)
+                if not user_text and not attachments:
                     continue
 
                 now_ts = time.time()
-                if user_text.lower() == last_chat_msg.lower() and (now_ts - last_chat_time) < 2.0:
+                if not attachments and user_text.lower() == last_chat_msg.lower() and (now_ts - last_chat_time) < 2.0:
                     continue
                 last_chat_msg = user_text
                 last_chat_time = now_ts
@@ -2559,7 +2627,7 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                 norm = normalize_command(user_text)
 
                 # Reset user request
-                if norm in ("reset user", "forget my name", "switch user", "change user", "reset profile"):
+                if not attachments and norm in ("reset user", "forget my name", "switch user", "change user", "reset profile"):
                     session_user["name"] = "User"
                     session_user["is_known"] = False
                     current_user_state["name"] = "User"
@@ -2570,7 +2638,7 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     continue
 
                 # Detect user introduction
-                detected_name = detect_user_intro(user_text)
+                detected_name = detect_user_intro(user_text) if not attachments else None
                 if detected_name:
                     session_user["name"] = detected_name
                     session_user["is_known"] = True
@@ -2591,10 +2659,10 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     "what day is it", "kiti vajle", "vel kay zali", "samay kya hua", "kitne baje", "aajchi tarikh"
                 )
                 is_meta_time = any(w in norm_words for w in ("why", "wrong", "before", "mistake", "told", "yesterday", "ago", "spent", "table", "timeline", "schedule", "plan"))
-                is_time_query = not is_meta_time and (
+                is_time_query = False if attachments else (not is_meta_time and (
                     any(t in norm for t in time_triggers)
                     or any(w in norm_words for w in ("time", "clock", "date", "tarikh", "vajle", "samay"))
-                )
+                ))
 
                 greeting_triggers = (
                     "hey jarvis", "hi jarvis", "hello jarvis", "jarvis", "ok jarvis",
@@ -2602,26 +2670,26 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     "namaste jarvis", "namaskar jarvis", "suno jarvis", "bol jarvis", "uth jarvis"
                 )
                 greeting_tokens = {"hey", "hi", "hello", "jarvis", "namaste", "namaskar", "suno", "bol", "uth", "ok", "there"}
-                is_pure_greeting = (
+                is_pure_greeting = False if attachments else (
                     norm in greeting_triggers
                     or (norm_words and all(w in greeting_tokens for w in norm_words))
                     or (norm_words and norm_words[0] in ("hey", "hi", "hello", "namaste", "namaskar") and len(norm_words) <= 3)
                 )
 
-                skill_intent = parse_skill_learner_intent(user_text)
-                mem_intent = parse_memory_intent(user_text) if not skill_intent else None
-                wa_intent = parse_whatsapp_intent(user_text) if not skill_intent and not mem_intent else None
-                ytm_intent = parse_youtube_music_intent(user_text) if not skill_intent and not mem_intent and not wa_intent else None
-                yt_intent = parse_youtube_intent(user_text) if not skill_intent and not mem_intent and not wa_intent and not ytm_intent else None
-                fm_intent = parse_file_manager_intent(user_text) if not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent else None
-                browser_intent = parse_browser_intent(user_text) if not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent else None
-                dev_intent = parse_dev_agent_intent(user_text) if not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent else None
-                anti_intent = parse_antigravity_intent(user_text) if not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent and not dev_intent else None
-                research_intent = parse_research_report_intent(user_text) if not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent) else None
-                workspace_intent = parse_google_workspace_intent(user_text) if not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent) else None
-                sem_intent = parse_semantic_memory_intent(user_text) if not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent) else None
-                watchdog_intent = parse_watchdog_intent(user_text) if not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent) else None
-                launch_info = try_launch_system_app(user_text) if not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent or watchdog_intent) else None
+                skill_intent = parse_skill_learner_intent(user_text) if not attachments else None
+                mem_intent = parse_memory_intent(user_text) if not attachments and not skill_intent else None
+                wa_intent = parse_whatsapp_intent(user_text) if not attachments and not skill_intent and not mem_intent else None
+                ytm_intent = parse_youtube_music_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent else None
+                yt_intent = parse_youtube_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent else None
+                fm_intent = parse_file_manager_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent else None
+                browser_intent = parse_browser_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent else None
+                dev_intent = parse_dev_agent_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent else None
+                anti_intent = parse_antigravity_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent and not dev_intent else None
+                research_intent = parse_research_report_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent) else None
+                workspace_intent = parse_google_workspace_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent) else None
+                sem_intent = parse_semantic_memory_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent) else None
+                watchdog_intent = parse_watchdog_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent) else None
+                launch_info = try_launch_system_app(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent or watchdog_intent) else None
                 tool_steps = []
                 if skill_intent:
                     from tools.skill_tool import SkillLearnerTool
@@ -2912,26 +2980,35 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     # immediately, while the brain lock preserves turn ordering.
                     reply_text = ""
                     try:
-                        from core.service import handle_text_stream
-                        await websocket.send_json({"type": "response_start"})
-                        async for event in handle_text_stream(user_text, source="ui", mode=mode):
-                            event_type = event.get("type")
-                            if event_type == "chunk":
-                                reply_text += str(event.get("text", ""))
-                                await websocket.send_json({"type": "response_chunk", "text": event.get("text", "")})
-                            elif event_type == "done":
-                                reply_text = str(event.get("text", reply_text))
-                                tool_steps = event.get("tool_steps", [])
-                            elif event_type == "interrupted":
-                                reply_text = str(event.get("text", reply_text)) or "Request interrupted."
+                        from core.service import handle_text_stream, handle_text
+                        if attachments:
+                            await websocket.send_json({"type": "response_start"})
+                            res = await handle_text(user_text, source="ui", mode=mode, attachments=attachments)
+                            reply_text = res.get("text", "")
+                            tool_steps = res.get("tool_steps", [])
+                            if reply_text:
+                                await websocket.send_json({"type": "response_chunk", "text": reply_text})
+                        else:
+                            await websocket.send_json({"type": "response_start"})
+                            async for event in handle_text_stream(user_text, source="ui", mode=mode):
+                                event_type = event.get("type")
+                                if event_type == "chunk":
+                                    reply_text += str(event.get("text", ""))
+                                    await websocket.send_json({"type": "response_chunk", "text": event.get("text", "")})
+                                elif event_type == "done":
+                                    reply_text = str(event.get("text", reply_text))
+                                    tool_steps = event.get("tool_steps", [])
+                                elif event_type == "interrupted":
+                                    reply_text = str(event.get("text", reply_text)) or "Request interrupted."
                     except Exception:
                         reply_text = ""
 
-                    if not reply_text:
+                    if not reply_text and not attachments:
                         reply_text = await _generate_response(user_text, session_user=session_user)
 
-                    # Strip conversational filler to ensure exact answers only
-                    reply_text = strip_unnecessary_filler(reply_text)
+                    # Strip conversational filler to ensure exact answers only (preserve full text on attachments)
+                    if not attachments:
+                        reply_text = strip_unnecessary_filler(reply_text)
 
                 # 4. Broadcast executed tool steps to HUD (Activity feed only)
                 if tool_steps:

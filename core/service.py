@@ -102,6 +102,7 @@ async def handle_text(
     source: str = "cli",
     mode: str = "normal",
     cancel_event: Optional[Any] = None,
+    attachments: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Process incoming text directive asynchronously in a background thread.
 
@@ -112,6 +113,7 @@ async def handle_text(
         source: Source channel identifier ('cli', 'ws', 'telegram', 'voice').
         mode: Operating mode ('normal', 'silent', 'attentive', 'combat').
         cancel_event: Optional cancellation token to abort generation.
+        attachments: Optional list of filesystem paths to attached files.
 
     Returns:
         Dict[str, Any] containing:
@@ -119,8 +121,12 @@ async def handle_text(
             - 'tool_steps': List of tool action strings executed during turn (list[str])
             - 'source': Input channel identifier (str)
     """
+    if isinstance(cancel_event, list) and attachments is None:
+        attachments = cancel_event
+        cancel_event = None
+
     cleaned: str = text.strip() if text else ""
-    if not cleaned:
+    if not cleaned and not attachments:
         return {
             "text": "I am listening. How can I assist you?",
             "tool_steps": [],
@@ -131,12 +137,14 @@ async def handle_text(
         brain: JarvisBrain = get_brain()
         # Execute synchronous LLM chat in a worker thread to keep asyncio event loop responsive
         try:
-            if cancel_event is not None:
-                response_text: str = await asyncio.to_thread(brain.chat, cleaned, mode, cancel_event)
-            else:
-                response_text: str = await asyncio.to_thread(brain.chat, cleaned, mode)
+            response_text: str = await asyncio.to_thread(
+                brain.chat, cleaned, mode, cancel_event, attachments
+            )
         except TypeError:
-            response_text: str = await asyncio.to_thread(brain.chat, cleaned, mode)
+            try:
+                response_text = await asyncio.to_thread(brain.chat, cleaned, mode, attachments)
+            except TypeError:
+                response_text = await asyncio.to_thread(brain.chat, cleaned, mode)
         tool_steps: List[str] = list(brain.last_tool_steps)
 
         is_interrupted = (
@@ -149,7 +157,9 @@ async def handle_text(
             try:
                 from memory.storage import MemoryManager
                 mem = MemoryManager()
-                await mem.save_interaction("user", cleaned)
+                save_text = cleaned or (f"[Analyzed {len(attachments)} attachment(s)]" if attachments else "")
+                if save_text:
+                    await mem.save_interaction("user", save_text)
                 await mem.save_interaction("assistant", response_text)
             except Exception:
                 pass
@@ -174,6 +184,7 @@ async def handle_text_stream(
     source: str = "cli",
     mode: str = "normal",
     cancel_event: Optional[Any] = None,
+    attachments: Optional[List[str]] = None,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Process incoming text directive with asynchronous streaming token events.
 
@@ -187,8 +198,12 @@ async def handle_text_stream(
             - Completion event: {"type": "done", "text": full_text, "tool_steps": [...], "source": source}
             - Interrupted event: {"type": "interrupted", "text": partial_text, "source": source}
     """
+    if isinstance(cancel_event, list) and attachments is None:
+        attachments = cancel_event
+        cancel_event = None
+
     cleaned: str = text.strip() if text else ""
-    if not cleaned:
+    if not cleaned and not attachments:
         default_resp = "I am listening. How can I assist you?"
         yield {"type": "chunk", "text": default_resp}
         yield {
@@ -210,9 +225,14 @@ async def handle_text_stream(
     def sync_worker() -> None:
         try:
             try:
-                stream_iter = brain.chat_stream(cleaned, mode=mode, cancel_event=active_cancel)
+                stream_iter = brain.chat_stream(
+                    cleaned, mode=mode, cancel_event=active_cancel, attachments=attachments
+                )
             except TypeError:
-                stream_iter = brain.chat_stream(cleaned, mode=mode)
+                try:
+                    stream_iter = brain.chat_stream(cleaned, mode=mode, cancel_event=active_cancel)
+                except TypeError:
+                    stream_iter = brain.chat_stream(cleaned, mode=mode)
             for chunk in stream_iter:
                 if active_cancel.is_set():
                     break

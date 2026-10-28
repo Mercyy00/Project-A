@@ -58,9 +58,9 @@ def test_electron_main_script():
 
 
 def test_electron_launch_script():
-    """Verify START_JARVIS_ELECTRON.bat exists and launches the Electron desktop app."""
-    bat_path = Path("START_JARVIS_ELECTRON.bat")
-    assert bat_path.exists(), "START_JARVIS_ELECTRON.bat must exist"
+    """Verify JARVIS.bat exists and launches the Electron desktop app."""
+    bat_path = Path("JARVIS.bat")
+    assert bat_path.exists(), "JARVIS.bat must exist"
 
     content = bat_path.read_text(encoding="utf-8")
     assert "node --version" in content
@@ -70,6 +70,6 @@ def test_electron_launch_script():
 
 def test_existing_launchers_remain_intact():
     """Verify existing launcher scripts are not broken."""
-    for script_name in ["START_JARVIS.bat", "START_JARVIS_QT.bat", "run.bat"]:
+    for script_name in ["JARVIS.bat", "JARVIS_SILENT.vbs", "run.bat", "legacy_launchers/START_JARVIS.bat", "legacy_launchers/START_JARVIS_QT.bat"]:
         p = Path(script_name)
         assert p.exists(), f"{script_name} must remain intact"

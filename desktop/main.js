@@ -130,12 +130,17 @@ function stopPythonBackend() {
 }
 
 function createMainWindow() {
+  const appIconPath = process.platform === 'win32'
+    ? path.join(__dirname, 'icon.ico')
+    : path.join(__dirname, 'icon.png');
+
   const windowOpts = {
     width: 1280,
     height: 800,
     minWidth: 960,
     minHeight: 640,
     title: 'JARVIS',
+    icon: fs.existsSync(appIconPath) ? appIconPath : undefined,
     frame: false,
     titleBarStyle: 'hidden',
     show: false,
@@ -210,10 +215,16 @@ function createMainWindow() {
 
 function setupTray() {
   try {
-    const iconPath = path.join(__dirname, '..', 'ui', 'icon.svg');
+    const pngPath = path.join(__dirname, 'icon.png');
+    const icoPath = path.join(__dirname, 'icon.ico');
+    const svgPath = path.join(__dirname, '..', 'ui', 'icon.svg');
     let trayIcon;
-    if (fs.existsSync(iconPath)) {
-      trayIcon = nativeImage.createFromPath(iconPath);
+    if (fs.existsSync(pngPath)) {
+      trayIcon = nativeImage.createFromPath(pngPath).resize({ width: 24, height: 24 });
+    } else if (fs.existsSync(icoPath)) {
+      trayIcon = nativeImage.createFromPath(icoPath);
+    } else if (fs.existsSync(svgPath)) {
+      trayIcon = nativeImage.createFromPath(svgPath);
     }
     if (!trayIcon || trayIcon.isEmpty()) {
       // Fallback empty transparent icon

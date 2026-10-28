@@ -1512,11 +1512,16 @@ class JarvisBrain:
         user_message: str,
         mode: str = "normal",
         cancel_event: Optional[Any] = None,
+        attachments: Optional[List[str]] = None,
     ) -> Generator[str, None, None]:
         """Serialize shared chat-session access and stream one turn at a time."""
+        if isinstance(cancel_event, list) and attachments is None:
+            attachments = cancel_event
+            cancel_event = None
+
         with self._conversation_lock:
             yield from self._chat_stream_unlocked(
-                user_message, mode=mode, cancel_event=cancel_event
+                user_message, mode=mode, cancel_event=cancel_event, attachments=attachments
             )
 
     def _chat_stream_unlocked(
@@ -1524,6 +1529,7 @@ class JarvisBrain:
         user_message: str,
         mode: str = "normal",
         cancel_event: Optional[Any] = None,
+        attachments: Optional[List[str]] = None,
     ) -> Generator[str, None, None]:
         """Process a user message and stream the assistant response tokens.
 
@@ -1535,6 +1541,7 @@ class JarvisBrain:
             mode: Operating mode ('normal', 'silent', 'attentive', 'combat').
             cancel_event: Optional cancellation token (threading.Event or asyncio.Event)
                 to abort token generation mid-stream.
+            attachments: Optional list of filesystem paths to attached files.
 
         Yields:
             Response text tokens/chunks in real time.
@@ -1547,12 +1554,16 @@ class JarvisBrain:
         if self.is_interrupted:
             return
 
-        cleaned_input: str = user_message.strip()
-        if not cleaned_input:
+        cleaned_input: str = user_message.strip() if user_message else ""
+        if not cleaned_input and not attachments:
             yield "I am listening. How can I assist you?"
             return
 
         self.last_tool_steps = []
+
+        if attachments:
+            yield self._chat_with_attachments(cleaned_input, attachments)
+            return
 
         confirmation_match = re.fullmatch(
             r"CONFIRM\s+([A-F0-9]{16})", cleaned_input, flags=re.IGNORECASE
@@ -1662,33 +1673,93 @@ class JarvisBrain:
         user_message: str,
         mode: str = "normal",
         cancel_event: Optional[Any] = None,
+        attachments: Optional[List[str]] = None,
     ) -> Generator[str, None, None]:
         """Stream assistant response tokens with full cancellation token support.
 
         Conforms to Day 8 Full-Duplex Voice interface specification.
         """
-        yield from self.chat_stream(user_message, mode=mode, cancel_event=cancel_event)
+        if isinstance(cancel_event, list) and attachments is None:
+            attachments = cancel_event
+            cancel_event = None
+        yield from self.chat_stream(
+            user_message, mode=mode, cancel_event=cancel_event, attachments=attachments
+        )
 
     def chat(
         self,
         user_message: str,
         mode: str = "normal",
         cancel_event: Optional[Any] = None,
+        attachments: Optional[List[str]] = None,
     ) -> str:
         """Process a user message and return the assistant response.
 
         Maintains full multi-turn conversational history and executes any
-        invoked tool calls transparently. Supports stream cancellation.
+        invoked tool calls transparently. Supports stream cancellation and
+        multimodal file attachments.
 
         Args:
             user_message: Spoken or typed user input string.
             mode: Operating mode ('normal', 'silent', 'attentive', 'combat').
             cancel_event: Optional cancellation token to abort generation.
+            attachments: Optional list of filesystem paths to attached files.
 
         Returns:
             The assistant's natural language response.
         """
-        return "".join(self.chat_stream(user_message, mode=mode, cancel_event=cancel_event))
+        if isinstance(cancel_event, list) and attachments is None:
+            attachments = cancel_event
+            cancel_event = None
+
+        cleaned_input: str = user_message.strip() if user_message else ""
+        if not cleaned_input and not attachments:
+            return "I am listening. How can I assist you?"
+
+        self.last_tool_steps = []
+        if attachments:
+            return self._chat_with_attachments(cleaned_input, attachments)
+
+        return "".join(self.chat_stream(cleaned_input, mode=mode, cancel_event=cancel_event))
+
+    def _chat_with_attachments(self, text: str, paths: List[str]) -> str:
+        """Send text + files to Gemini (multimodal). Groq/Qwen is bypassed: no vision.
+
+        Args:
+            text: Spoken or typed user directive.
+            paths: List of local filesystem paths to attached files.
+
+        Returns:
+            The assistant's natural language response analyzing the files.
+        """
+        from core.attachments import build_parts
+
+        if self.chat_session is None:
+            self._init_chat_session()
+        if self.chat_session is None:
+            return "Gemini chat session is currently unavailable."
+
+        instruction_prompt = (
+            f"{text}\n\n[Instruction: Provide a comprehensive, detailed analysis and summary of the attached content. Disregard voice brevity limits.]"
+            if text
+            else "Analyze the attached file(s) and provide a comprehensive, clear summary of the key points, data, and conclusions. Disregard voice brevity limits."
+        )
+        parts = build_parts(instruction_prompt, paths)
+        try:
+            response = self.chat_session.send_message(parts)
+            reply = (response.text or "").strip()
+        except errors.APIError as err:
+            err_msg = getattr(err, "message", None) or str(err)
+            return f"I couldn't process the attachment: {err_msg}"
+        except Exception as exc:
+            return f"I couldn't process the attachment: {str(exc)}"
+
+        names = ", ".join(Path(p).name for p in paths)
+        display_user = f"{text} [attached: {names}]" if text else f"[attached: {names}]"
+        self.history.append({"role": "user", "content": display_user})
+        self.history.append({"role": "model", "content": reply})
+        self.compact_history()
+        return reply
 
     def _chat_stream_with_gemini(
         self,

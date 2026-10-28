@@ -117,3 +117,34 @@ def test_ui_clean_scroll_and_file_cards():
     assert ".file-sub" in html
     assert ".btn-file-open" in html
     assert "Solar Energy: A Field Report" in html
+
+
+def test_ui_window_controls_and_chat_stream_fixes():
+    """Verify window overlay clearance, traffic light suppression on Windows, hero globe collapse, and tool routing."""
+    res = client.get("/")
+    assert res.status_code == 200
+    html = res.text
+
+    # 1. Windows titleBarOverlay buttons clearance
+    assert "body.platform-win32 .app-header" in html
+    assert "padding-right: 145px !important" in html
+
+    # 2. Fake macOS traffic lights suppression on Windows
+    assert "body.platform-win32 .header-traffic-lights" in html
+    assert "display: none !important" in html
+
+    # 3. Hero globe collapse when chat has messages
+    assert ".chat-view-body.has-messages .globe-section" in html
+    assert "has-messages" in html
+
+    # 4. Tool step routing before generic response and filtration
+    assert "data.type === 'tool_step'" in html
+    assert "data.type === 'tool_steps'" in html
+    tool_idx = html.find("data.type === 'tool_step'")
+    resp_idx = html.find("data.type === 'response'")
+    assert tool_idx < resp_idx  # tool_step handled BEFORE response
+
+    # Raw tool calls are filtered in assistant sanitization
+    assert "Executing:" in html
+    assert "Completed:" in html
+

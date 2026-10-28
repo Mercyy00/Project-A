@@ -358,6 +358,17 @@
       transition: background 0.3s ease;
     }
 
+    /* Windows 11 / Electron TitleBarOverlay Adaptation */
+    body.platform-win32 .app-header {
+      padding-right: 145px !important;
+    }
+    body.platform-win32 .header-traffic-lights {
+      display: none !important;
+    }
+    body.platform-win32 .header-title {
+      padding-left: 12px;
+    }
+
     /* Main 3-Column Content */
     .app-main {
       flex: 1;
@@ -479,6 +490,20 @@
       align-items: center;
       gap: 10px;
       flex: none;
+    }
+    /* Hero Globe Collapse during Active Chat */
+    .chat-view-body.has-messages .globe-section {
+      display: none !important;
+    }
+    .chat-view-body.has-messages .quick-chips {
+      display: none !important;
+    }
+    .chat-view-body.has-messages {
+      padding-top: 10px;
+    }
+    .chat-view-body.has-messages .chat-feed {
+      margin-top: 0;
+      padding-top: 8px;
     }
     .globe-wrapper {
       position: relative;
@@ -843,6 +868,28 @@
       background: rgba(40, 200, 64, 0.2);
       color: #28c840;
     }
+    .btn-attach {
+      background: rgba(0, 0, 0, 0.04);
+      color: var(--text-primary);
+    }
+    .btn-attach:hover { background: rgba(0, 0, 0, 0.08); }
+    .attach-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      background: rgba(0, 0, 0, 0.06);
+      border: 1px solid rgba(0, 0, 0, 0.1);
+      border-radius: 999px;
+      font-size: 11px;
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .attach-chip:hover {
+      background: rgba(220, 50, 50, 0.15);
+      border-color: rgba(220, 50, 50, 0.3);
+    }
     .btn-send {
       background: var(--accent);
       color: var(--text-on-accent);
@@ -1042,7 +1089,7 @@
     #installAppBtn { display: none; }
   </style>
 </head>
-<body>
+<body class="platform-win32">
   <div class="app-viewport">
     <div class="app-window" id="appWindow">
 
@@ -1197,8 +1244,14 @@
                   <button class="chip-btn" data-prompt="Play focus music">Play focus music</button>
                   <button class="chip-btn" data-prompt="Create a detailed PDF about solar energy with charts">Create PDF</button>
                 </div>
+                <div id="attachChips" class="attach-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;"></div>
                 <div class="input-bar">
-                  <input type="text" class="prompt-input" id="promptInput" placeholder="Ask JARVIS anything" aria-label="Message prompt input" />
+                  <button type="button" class="btn-icon-round btn-attach" id="attachBtn" title="Attach files" aria-label="Attach files">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+                  </button>
+                  <input type="file" id="fileInput" multiple hidden
+                         accept="image/*,audio/*,video/*,.pdf,.docx,.pptx,.xlsx,.csv,.txt,.md,.json,.py,.js,.java,.cs" />
+                  <input type="text" class="prompt-input" id="promptInput" placeholder="Ask JARVIS anything or attach files..." aria-label="Message prompt input" />
                   <button class="btn-icon-round btn-voice" id="voiceToggleBtn" aria-label="Voice input">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
                   </button>
@@ -1384,6 +1437,17 @@
 
   <script>
     (() => {
+      // Platform detection for window controls and titleBarOverlay
+      const isWindows = (window.electronAPI && window.electronAPI.platform === 'win32') ||
+                        !window.electronAPI ||
+                        navigator.userAgent.includes('Windows') ||
+                        navigator.platform.includes('Win');
+      if (isWindows) {
+        document.body.classList.add('platform-win32');
+      } else {
+        document.body.classList.remove('platform-win32');
+      }
+
       // Core State
       const state = {
         ws: null,
@@ -1463,6 +1527,19 @@
         });
         const target = document.getElementById('view' + viewName.charAt(0).toUpperCase() + viewName.slice(1));
         if (target) target.classList.add('active');
+
+        if (viewName === 'chat') {
+          const chatViewBody = document.querySelector('.chat-view-body');
+          if (chatViewBody) {
+            const hasUserMsg = chatFeed.querySelectorAll('.chat-bubble-user').length > 0;
+            const bubbleCount = chatFeed.querySelectorAll('.chat-bubble-user, .chat-bubble-assistant').length;
+            if (hasUserMsg || bubbleCount > 1) {
+              chatViewBody.classList.add('has-messages');
+            } else {
+              chatViewBody.classList.remove('has-messages');
+            }
+          }
+        }
 
         if (viewName === 'documents') loadDocuments();
         if (viewName === 'memory') loadNotes();
@@ -1678,6 +1755,7 @@
           const trimmed = line.trim();
           if (/^(?:powershell|cmd\.exe|execute_command|open_app|create_document)\b/i.test(trimmed)) return false;
           if (/^\[(?:Tool Call|BACKEND|INFO)/i.test(trimmed)) return false;
+          if (/^(?:Executing:|Completed:|[\w_]+\(\{)/i.test(trimmed)) return false;
           return true;
         });
         cleaned = lines.join('\n').trim();
@@ -1730,9 +1808,18 @@
           const scale = 1.0 + Math.min(0.15, amp * 0.35);
           const gb = document.getElementById('globeBreathe');
           if (gb) gb.style.setProperty('--mic-scale', scale.toFixed(3));
+        } else if (data.type === 'tool_steps') {
+          (data.steps || []).forEach(step => addActivity(step));
+        } else if (data.type === 'tool_step') {
+          addActivity(data.text || 'Tool executed');
         } else if (data.type === 'voice_turn') {
-          const cleanVoice = data.speaker === 'assistant' ? sanitizeAssistantText(data.text || '') : (data.text || '');
-          appendMessage(data.speaker || 'assistant', cleanVoice, false);
+          const rawVoice = data.text || '';
+          if (/^(?:Executing:|Completed:|[\w_]+\(\{)/i.test(rawVoice.trim())) {
+            addActivity(rawVoice);
+          } else {
+            const cleanVoice = data.speaker === 'assistant' ? sanitizeAssistantText(rawVoice) : rawVoice;
+            appendMessage(data.speaker || 'assistant', cleanVoice, false);
+          }
         } else if (data.status && typeof data.status === 'string') {
           setAgentState(data.status);
         } else if (data.type === 'response_start') {
@@ -1754,9 +1841,13 @@
             }
           }
           chatFeed.scrollTop = chatFeed.scrollHeight;
-        } else if (data.type === 'response' || data.text) {
-          setAgentState('idle');
+        } else if (data.type === 'response' || (!data.type && data.text)) {
           const rawResponse = data.text || data.response || '';
+          if (/^(?:Executing:|Completed:|[\w_]+\(\{)/i.test(rawResponse.trim())) {
+            addActivity(rawResponse);
+            return;
+          }
+          setAgentState('idle');
           const fileInfo = extractFileResult(data.raw_text || rawResponse, data.file_path || data.auto_open_path);
           const cleanText = sanitizeAssistantText(rawResponse, fileInfo);
 
@@ -1788,10 +1879,6 @@
           if (data.auto_open_path) {
             addActivity(`Opened ${data.auto_open_path.split(/[/\\\\]/).pop()}`);
           }
-        } else if (data.type === 'tool_steps') {
-          (data.steps || []).forEach(step => addActivity(step));
-        } else if (data.type === 'tool_step') {
-          addActivity(data.text || 'Tool executed');
         } else if (data.type === 'proactive_alert') {
           addActivity(`Alert: ${data.message || 'System Notice'}`);
           appendMessage('assistant', `⚠️ **[Proactive Watchdog]** ${data.message || ''}`, true);
@@ -1829,6 +1916,15 @@
         chatFeed.appendChild(msgDiv);
         chatFeed.scrollTop = chatFeed.scrollHeight;
 
+        // Toggle has-messages on chat-view-body when user messages or multiple messages exist
+        const chatViewBody = document.querySelector('.chat-view-body');
+        if (chatViewBody) {
+          const bubbles = chatFeed.querySelectorAll('.chat-bubble-user, .chat-bubble-assistant');
+          if (sender === 'user' || bubbles.length > 1) {
+            chatViewBody.classList.add('has-messages');
+          }
+        }
+
         if (sender === 'assistant' && shouldSpeak) {
           speakText(text);
         }
@@ -1857,13 +1953,86 @@
         }
       };
 
+      // Attachments Handling
+      let pendingAttachments = [];
+      const attachChipsEl = document.getElementById('attachChips');
+      const fileInputEl = document.getElementById('fileInput');
+      const attachBtnEl = document.getElementById('attachBtn');
+
+      async function uploadAttachmentFiles(files) {
+        for (const f of files) {
+          const fd = new FormData();
+          fd.append('file', f);
+          try {
+            const r = await fetch('/api/upload', { method: 'POST', body: fd });
+            if (!r.ok) {
+              const errData = await r.json().catch(() => ({}));
+              throw new Error(errData.detail || r.statusText || 'Upload failed');
+            }
+            const uploaded = await r.json();
+            pendingAttachments.push(uploaded);
+            renderAttachmentChips();
+          } catch (e) {
+            appendMessage('assistant', `Upload failed for ${f.name}: ${e.message}`);
+          }
+        }
+      }
+
+      function renderAttachmentChips() {
+        if (!attachChipsEl) return;
+        attachChipsEl.innerHTML = '';
+        pendingAttachments.forEach((a, i) => {
+          const c = document.createElement('button');
+          c.className = 'attach-chip';
+          c.type = 'button';
+          c.textContent = `📎 ${a.name} ✕`;
+          c.title = 'Click to remove attachment';
+          c.onclick = () => {
+            pendingAttachments.splice(i, 1);
+            renderAttachmentChips();
+          };
+          attachChipsEl.appendChild(c);
+        });
+      }
+
+      if (attachBtnEl && fileInputEl) {
+        attachBtnEl.addEventListener('click', () => fileInputEl.click());
+        fileInputEl.addEventListener('change', () => {
+          if (fileInputEl.files && fileInputEl.files.length) {
+            uploadAttachmentFiles([...fileInputEl.files]);
+            fileInputEl.value = '';
+          }
+        });
+      }
+
+      document.addEventListener('dragover', (e) => e.preventDefault());
+      document.addEventListener('drop', (e) => {
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          e.preventDefault();
+          uploadAttachmentFiles([...e.dataTransfer.files]);
+        }
+      });
+      document.addEventListener('paste', (e) => {
+        const files = [...(e.clipboardData?.files || [])];
+        if (files.length) {
+          uploadAttachmentFiles(files);
+        }
+      });
+
       // Prompt Submission
       async function submitPrompt(customText) {
         const text = customText || promptInput.value.trim();
-        if (!text) return;
+        if (!text && !pendingAttachments.length) return;
         if (!customText) promptInput.value = '';
 
-        appendMessage('user', text);
+        const currentAttachments = [...pendingAttachments];
+        pendingAttachments = [];
+        renderAttachmentChips();
+
+        const attachmentNotice = currentAttachments.length
+          ? ` [📎 ${currentAttachments.map(a => a.name).join(', ')}]`
+          : '';
+        appendMessage('user', (text || 'Analyze attachment(s)') + attachmentNotice);
         setAgentState('thinking');
 
         if (state.wsConnected && state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -1871,14 +2040,20 @@
             action: 'chat',
             text: text,
             prompt: text,
-            mode: state.currentMode
+            mode: state.currentMode,
+            attachments: currentAttachments
           }));
         } else {
           try {
             const res = await fetch('/api/chat', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text: text, prompt: text, mode: state.currentMode })
+              body: JSON.stringify({
+                text: text,
+                prompt: text,
+                mode: state.currentMode,
+                attachments: currentAttachments
+              })
             });
             const data = await res.json();
             const reply = data.response || data.text || data.reply || '';
@@ -2151,7 +2326,10 @@
         chatFeed.innerHTML = '';
         state.streamingAssistant = null;
         state.streamingText = '';
+        const chatViewBody = document.querySelector('.chat-view-body');
+        if (chatViewBody) chatViewBody.classList.remove('has-messages');
         switchView('chat');
+        state.startupGreetingShown = false;
         greetOnStartup();
       });
 

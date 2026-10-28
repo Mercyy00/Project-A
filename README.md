@@ -149,13 +149,11 @@ Never commit `.env`. It is already in `.gitignore`.
 
 > For the comprehensive 2-minute video recording guide and technical viva script, see [docs/DAY_7_DEMO_SCRIPT.md](docs/DAY_7_DEMO_SCRIPT.md).
 
-### 🚀 One-Click Master Launcher
-Double-click **`START_JARVIS.bat`** (or the **`Project JARVIS`** Desktop shortcut). It automatically:
-1. Verifies Python 3.11+
-2. Pulls the latest code updates from Git (`git pull origin main`)
-3. Sets up and activates the virtual environment (`venv`)
-4. Verifies and installs all required dependencies (`requirements.txt`)
-5. Launches JARVIS in a **standalone native desktop application window** (not inside a generic browser tab)
+### 🚀 Primary Launchers
+
+- **`JARVIS.bat`** (Primary One-Click Desktop App): Double-click to launch the frameless Electron desktop HUD. Verifies Node.js, Python, Electron dependencies, and automatically ensures your Desktop shortcut is ready.
+- **`JARVIS_SILENT.vbs`** (Silent Mode): Launches the desktop HUD directly in the background with zero command prompt window.
+- **`run.bat`** (Developer & CLI Runner): Unified CLI launcher for terminal (`run.bat --cli`), voice-only (`run.bat --voice`), and diagnostics (`run.bat --check`).
 
 ---
 

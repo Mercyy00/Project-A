@@ -55,6 +55,9 @@ temp_*/
 *.jpg
 *.jpeg
 *.png
+!icon.png
+!desktop/icon.png
+!ui/icon.png
 !docs/screenshots/*.png
 !docs/screenshots/*.jpg
 !docs/screenshots/*.jpeg
