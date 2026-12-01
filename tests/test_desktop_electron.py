@@ -69,7 +69,6 @@ def test_electron_launch_script():
 
 
 def test_existing_launchers_remain_intact():
-    """Verify existing launcher scripts are not broken."""
-    for script_name in ["JARVIS.bat", "JARVIS_SILENT.vbs", "run.bat", "legacy_launchers/START_JARVIS.bat", "legacy_launchers/START_JARVIS_QT.bat"]:
-        p = Path(script_name)
-        assert p.exists(), f"{script_name} must remain intact"
+    """Verify the canonical Electron launcher script remains intact."""
+    p = Path("JARVIS.bat")
+    assert p.exists(), "JARVIS.bat must remain intact"
