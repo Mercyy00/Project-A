@@ -66,7 +66,7 @@ def open_desktop_window(url: str, app_mode: bool = True) -> None:
                         exe,
                         f"--app={url}",
                         "--window-size=1366,850",
-                        "--app-id=jarvis-desktop-assistant",
+                        "--app-id=vajra-desktop-assistant",
                     ])
                     return
                 except Exception:
@@ -108,7 +108,7 @@ def launch_ui(
     url = f"http://{host}:{port}"
     mode_desc = "Standalone Desktop Application Window" if app_mode else "Standard Web Browser Tab"
     print("=" * 60)
-    print("     PROJECT JARVIS - SCI-FI DESKTOP APPLICATION")
+    print("     PROJECT VAJRA - SCI-FI DESKTOP APPLICATION")
     print("=" * 60)
     print(f"[*] Starting server at: {url}")
     print(f"[*] Window Mode: {mode_desc}")
@@ -151,7 +151,7 @@ def launch_qt() -> None:
             print(f"[ERROR] Failed to auto-install {missing_mod}. Please run: pip install -r requirements.txt")
             sys.exit(1)
     print("=" * 60)
-    print("     PROJECT JARVIS - NATIVE PYQT6 SCI-FI DESKTOP HUD")
+    print("     PROJECT VAJRA - NATIVE PYQT6 SCI-FI DESKTOP HUD")
     print("=" * 60)
     launch_pyqt_hud()
 
@@ -166,7 +166,7 @@ def launch_telegram() -> None:
     """Launch the Telegram bot remote bridge interface."""
     from messaging.telegram_bot import start_bot
     print("=" * 60)
-    print("     PROJECT JARVIS - TELEGRAM REMOTE BRIDGE")
+    print("     PROJECT VAJRA - TELEGRAM REMOTE BRIDGE")
     print("=" * 60)
     print("[*] Starting Telegram polling listener...")
     print("[*] Press Ctrl+C to stop.\n")
@@ -198,7 +198,7 @@ def launch_all(
         sys.exit(1)
 
     print("=" * 65)
-    print("      PROJECT JARVIS - FULL STACK CONCURRENT LAUNCH")
+    print("      PROJECT VAJRA - FULL STACK CONCURRENT LAUNCH")
     print("=" * 65)
     print(f"[*] Starting Web HUD backend at: http://{host}:{port}")
 
@@ -220,7 +220,7 @@ def launch_all(
             from messaging.telegram_bot import start_bot
             start_bot()
         except (KeyboardInterrupt, SystemExit):
-            print("\n[*] Shutting down JARVIS services.")
+            print("\n[*] Shutting down VAJRA services.")
         except Exception as exc:
             print(f"[!] Telegram bot error: {exc}. Web HUD continues running.")
             server_thread.join()
@@ -231,13 +231,13 @@ def launch_all(
             while server_thread.is_alive():
                 time.sleep(0.5)
         except (KeyboardInterrupt, SystemExit):
-            print("\n[*] Terminating JARVIS server.")
+            print("\n[*] Terminating VAJRA server.")
 
 
 def main() -> None:
     """Parse command line arguments and launch requested Jarvis interface."""
     parser = argparse.ArgumentParser(
-        description="Project JARVIS - Autonomous Desktop AI Assistant",
+        description="Project VAJRA - Autonomous Desktop AI Assistant",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     group = parser.add_mutually_exclusive_group()

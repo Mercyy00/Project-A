@@ -16,7 +16,9 @@ import importlib
 
 import logging
 
-from typing import Any, Dict, List, Optional
+import threading
+
+from typing import Any, Callable, Dict, List, Optional
 
 from tools.base import BaseTool, ToolResult
 
@@ -46,6 +48,10 @@ from tools.system_tools import (
     LockScreenTool,
 
     BatteryTool,
+
+    CheckAppStatusTool,
+
+    CloseAppTool,
 
 )
 
@@ -124,6 +130,8 @@ class ToolRegistry(dict):
         "research_and_report": "web_research_report",
         "calendar": "google_calendar",
         "gmail": "gmail_tool",
+        "is_app_open": "check_app_status",
+        "app_status": "check_app_status",
     }
 
     def __getitem__(self, key: str) -> BaseTool:
@@ -245,6 +253,8 @@ TOOL_REGISTRY: Dict[str, BaseTool] = ToolRegistry({
     "lock_screen": LockScreenTool(),
 
     "battery": BatteryTool(),
+    "check_app_status": CheckAppStatusTool(),
+    "close_app": CloseAppTool(),
     "open_settings_page": OpenSettingsPageTool(),
     "browser_control": BrowserControlTool(),
     "capture_screen": CaptureScreenTool(),
@@ -370,6 +380,113 @@ def get_tools_schema() -> List[Dict[str, Any]]:
 
 
 
+_TOOL_PROGRESS_LISTENER: Optional[Callable[[str, Dict[str, Any], bool], None]] = None
+_TOOL_PROGRESS_LOCK = threading.Lock()
+
+
+def set_tool_progress_listener(
+    callback: Optional[Callable[[str, Dict[str, Any], bool], None]],
+) -> None:
+    """Register or clear a real-time callback notified before/after tool execution."""
+    global _TOOL_PROGRESS_LISTENER
+    with _TOOL_PROGRESS_LOCK:
+        _TOOL_PROGRESS_LISTENER = callback
+
+
+def describe_tool_action(
+    name: str,
+    args: Optional[Dict[str, Any]] = None,
+    completed: bool = False,
+) -> str:
+    """Return a clear, specific human-readable description of what a tool is doing."""
+    tool = (name or "").strip().lower()
+    a = args if isinstance(args, dict) else {}
+
+    def _verb(doing: str, done: str) -> str:
+        return done if completed else f"{doing}..."
+
+    if tool == "open_app":
+        app = str(a.get("app_name") or "application").strip()
+        return _verb(f"Opening {app}", f"Opened {app}")
+    if tool == "check_app_status":
+        app = str(a.get("app_name") or "app").strip()
+        return _verb(f"Checking if {app} is open", f"Checked {app} status")
+    if tool == "close_app":
+        app = str(a.get("app_name") or "application").strip()
+        return _verb(f"Closing {app}", f"Closed {app}")
+    if tool == "browser_control":
+        act = str(a.get("action") or "open").lower().strip()
+        url = str(a.get("url") or "").strip()
+        q = str(a.get("query") or "").strip()
+        act_map = {
+            "close_tab": ("Closing active browser tab", "Closed active browser tab"),
+            "close_all_tabs": ("Closing all browser tabs", "Closed all browser tabs"),
+            "close_browser": ("Closing browser window", "Closed browser window"),
+            "list_tabs": ("Checking open browser tabs", "Checked open browser tabs"),
+            "list_closed_tabs": ("Checking closed browser tabs", "Checked closed browser tabs"),
+            "new_tab": (f"Opening new tab{f' ({url[:26]})' if url else ''}", "Opened new browser tab"),
+            "reopen_tab": ("Reopening last closed tab", "Reopened closed tab"),
+            "next_tab": ("Switching to next tab", "Switched to next tab"),
+            "prev_tab": ("Switching to previous tab", "Switched to previous tab"),
+            "search": (f"Searching web for '{q[:24]}'", f"Searched web for '{q[:24]}'"),
+            "navigate": (f"Navigating to {url[:28] or 'page'}", "Navigated browser"),
+            "scroll_down": ("Scrolling page down", "Scrolled down"),
+            "scroll_up": ("Scrolling page up", "Scrolled up"),
+            "reload": ("Reloading active tab", "Reloaded tab"),
+        }
+        if act in act_map:
+            return _verb(*act_map[act])
+        return _verb(f"Controlling browser ({act.replace('_', ' ')})", f"Browser {act.replace('_', ' ')}")
+    if tool in ("create_document", "create_pdf", "create_docx", "create_pptx", "create_website"):
+        topic = str(a.get("topic") or a.get("title") or "document").strip()[:32]
+        kind = str(a.get("kind") or tool.replace("create_", "")).upper()
+        if kind == "DOCUMENT":
+            kind = "Document"
+        return _verb(f"Creating {kind}: {topic}", f"Created {kind}: {topic}")
+    if tool in ("research_and_report", "web_research_report"):
+        topic = str(a.get("topic") or "topic").strip()[:32]
+        return _verb(f"Researching '{topic}' & building report", f"Compiled report on '{topic}'")
+    if tool == "analyze_camera":
+        return _verb("Analyzing webcam frame", "Analyzed webcam frame")
+    if tool in ("describe_screen", "capture_screen", "take_screenshot"):
+        return _verb("Capturing & reading screen", "Inspected screen")
+    if tool == "explain_code_on_screen":
+        return _verb("Reviewing visible code", "Reviewed code on screen")
+    if tool in ("youtube_control", "youtube_music_control"):
+        act = str(a.get("action") or "playback").replace("_", " ")
+        q = str(a.get("query") or "").strip()
+        return _verb(f"YouTube: {q[:24] or act}", f"YouTube: {q[:24] or act}")
+    if tool in ("whatsapp_control", "send_telegram", "compose_and_send_message"):
+        contact = str(a.get("contact") or a.get("recipient") or "").strip()
+        if tool == "compose_and_send_message":
+            sending = a.get("send", True)
+            return _verb(
+                f"Writing human message{f' for {contact}' if contact else ''}",
+                f"{'Sent' if sending else 'Drafted'} message{f' to {contact}' if contact else ''}",
+            )
+        return _verb(f"Messaging {contact}" if contact else "Sending message", f"Messaged {contact}" if contact else "Sent message")
+    if tool in ("google_calendar", "gmail_tool"):
+        act = str(a.get("action") or "").replace("_", " ")
+        label = "Calendar" if "calendar" in tool else "Gmail"
+        return _verb(f"Checking {label} ({act or 'inbox'})", f"Updated {label}")
+    if tool in ("save_note", "search_notes", "semantic_memory"):
+        t = str(a.get("title") or a.get("query") or "").strip()[:24]
+        return _verb(f"Updating memory{f' ({t})' if t else ''}", "Memory updated")
+    if tool in ("get_system_stats", "battery"):
+        return _verb("Reading CPU, RAM & battery", "Checked system stats")
+    if tool in ("list_windows", "focus_window", "minimize_window"):
+        w = str(a.get("title") or "").strip()[:24]
+        return _verb(f"Managing window{f' ({w})' if w else 's'}", f"Window updated{f' ({w})' if w else ''}")
+    if tool in ("set_volume", "set_brightness"):
+        return _verb(f"Adjusting {tool.replace('set_', '')}", f"Adjusted {tool.replace('set_', '')}")
+    if tool == "search_web":
+        q = str(a.get("query") or "").strip()[:28]
+        return _verb(f"Searching web for '{q}'", f"Searched '{q}'")
+
+    pretty = tool.replace("_", " ").strip().title() or "Task"
+    return f"{pretty} completed" if completed else f"Running {pretty}..."
+
+
 def execute_tool(name: str, args: Optional[Dict[str, Any]] = None) -> ToolResult:
 
     """Executes a registered tool safely and catches unknown tool errors.
@@ -440,7 +557,25 @@ def execute_tool(name: str, args: Optional[Dict[str, Any]] = None) -> ToolResult
 
 
 
-        return tool.run(**call_args)
+        with _TOOL_PROGRESS_LOCK:
+            listener = _TOOL_PROGRESS_LISTENER
+        if listener is not None:
+            try:
+                listener(name, call_args, False)
+            except Exception:
+                pass
+
+        res = tool.run(**call_args)
+
+        with _TOOL_PROGRESS_LOCK:
+            listener_after = _TOOL_PROGRESS_LISTENER
+        if listener_after is not None:
+            try:
+                listener_after(name, call_args, True)
+            except Exception:
+                pass
+
+        return res
 
 
 
@@ -512,15 +647,16 @@ def auto_load_module_tools() -> None:
 
             mod = importlib.import_module(module_name)
 
-            tools_list = getattr(mod, "TOOLS", None)
+            for attr_name in ("TOOLS", "CAMERA_TOOLS"):
+                tools_list = getattr(mod, attr_name, None)
 
-            if tools_list:
+                if tools_list:
 
-                for tool in tools_list:
+                    for tool in tools_list:
 
-                    if isinstance(tool, BaseTool):
+                        if isinstance(tool, BaseTool):
 
-                        register_tool(tool)
+                            register_tool(tool)
 
         except ModuleNotFoundError:
 

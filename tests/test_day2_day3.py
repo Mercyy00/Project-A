@@ -142,4 +142,4 @@ def test_hud_html_serving() -> None:
         res = client.get("/")
         assert res.status_code == 200
         assert "text/html" in res.headers["content-type"]
-        assert "JARVIS" in res.text
+        assert "VAJRA" in res.text

@@ -4,15 +4,15 @@
 :: ============================================================================
 chcp 65001 >nul
 setlocal
-title JARVIS Desktop AI
+title VAJRA Desktop AI
 cd /d "%~dp0"
 color 0b
 
 cls
 echo.
 echo ========================================================================
-echo       PROJECT J.A.R.V.I.S. - AUTONOMOUS AI DESKTOP ASSISTANT
-echo                    Mark-LVI  //  Quantum Core
+echo       PROJECT V.A.J.R.A. - AUTONOMOUS AI DESKTOP ASSISTANT
+echo              Indra's Thunderbolt  //  Obsidian ^& Gold Core
 echo ========================================================================
 echo.
 
@@ -58,20 +58,26 @@ if not exist "desktop\node_modules\electron" (
     echo [OK] Electron shell verified.
 )
 
-:: 4. Ensure Desktop Shortcut exists
-if not exist "%USERPROFILE%\Desktop\JARVIS.lnk" (
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%USERPROFILE%\Desktop\JARVIS.lnk'); $s.TargetPath = '%~dp0JARVIS.bat'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0icon.ico,0'; $s.Description = 'Project J.A.R.V.I.S. Desktop AI'; $s.Save()" >nul 2>&1
+:: 4. Ensure Desktop Shortcut launches Electron GUI directly (no terminal window)
+if exist "desktop\node_modules\electron\dist\electron.exe" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%USERPROFILE%\Desktop\VAJRA.lnk'); $s.TargetPath = '%~dp0desktop\node_modules\electron\dist\electron.exe'; $s.Arguments = '.'; $s.WorkingDirectory = '%~dp0desktop'; $s.IconLocation = '%~dp0icon.ico,0'; $s.Description = 'Project VAJRA Desktop AI'; $s.Save()" >nul 2>&1
 )
 
 echo.
 echo ========================================================================
-echo   Launching JARVIS Desktop Interface...
+echo   Launching VAJRA Desktop Interface...
 echo   Summon Hotkey      : Ctrl+Shift+Space
 echo   Multimodal Uploads : Drag ^& Drop, Clipboard (Ctrl+V), 📎 Button
 echo ========================================================================
 echo.
 
 cd /d "%~dp0desktop"
+if exist "node_modules\electron\dist\electron.exe" (
+    start "" "node_modules\electron\dist\electron.exe" .
+    exit /b 0
+)
+
+:: Fallback if electron.exe binary path differs
 call npm start
 
 if errorlevel 1 (

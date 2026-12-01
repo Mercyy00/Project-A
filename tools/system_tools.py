@@ -504,6 +504,39 @@ class OpenAppTool(BaseTool):
 
             raw_key = app_name.strip().lower()
             key = self.APP_ALIASES.get(raw_key, raw_key)
+            force_new = bool(kwargs.get("force_new", False))
+
+            # Real-time check: if the app window is already open, focus it instead of losing track
+            if not force_new:
+                try:
+                    from tools.desktop_state import (
+                        DesktopStateMonitor,
+                        focus_app_windows,
+                        is_app_running,
+                    )
+                    live_status = is_app_running(key)
+                    if not live_status.get("window_open") and raw_key != key:
+                        live_status = is_app_running(raw_key)
+                    if live_status.get("window_open"):
+                        focus_app_windows(key)
+                        DesktopStateMonitor.get_instance().record_app_launched(key)
+                        wins = live_status.get("windows") or []
+                        return ToolResult(
+                            success=True,
+                            data={
+                                "app_name": key,
+                                "already_open": True,
+                                "open": True,
+                                "pids": live_status.get("pids", []),
+                                "windows": wins,
+                            },
+                            message=(
+                                f"Application '{key}' is already open"
+                                f"{' (' + wins[0] + ')' if wins else ''}; brought window to focus."
+                            ),
+                        )
+                except Exception:
+                    pass
 
             # Direct launch for notepad (handles classic notepad and Windows 11 UWP App Execution Alias)
             if key == "notepad":
@@ -1860,4 +1893,96 @@ class BatteryTool(BaseTool):
                 "properties": {},
                 "required": []
             }
+        }
+
+
+class CheckAppStatusTool(BaseTool):
+    """Tool that inspects in real time whether an application is currently open or running."""
+
+    name: str = "check_app_status"
+    description: str = (
+        "Checks in real time whether a specified desktop application (such as 'antigravity', "
+        "'chrome', 'vscode', 'notepad', 'spotify', etc.) is currently open, running, or focused."
+    )
+
+    def run(self, app_name: str, **kwargs: Any) -> ToolResult:
+        """Check live OS window and process status for app_name."""
+        try:
+            if not app_name or not str(app_name).strip():
+                return ToolResult(success=False, data=None, message="app_name is required.")
+            from tools.desktop_state import is_app_running
+
+            status = is_app_running(str(app_name).strip())
+            if status["window_open"]:
+                wins = ", ".join(status["windows"][:3])
+                msg = (
+                    f"Yes, '{app_name}' is currently open"
+                    f" ({'foreground' if status['foreground'] else 'open in background'}): {wins}."
+                )
+            elif status["running"]:
+                msg = f"'{app_name}' has background process(es) running (PIDs: {status['pids']}), with no visible window."
+            else:
+                msg = f"No, '{app_name}' is not currently open or running."
+            return ToolResult(success=True, data=status, message=msg)
+        except Exception as exc:
+            return ToolResult(success=False, data=None, message=f"Failed to check app status: {exc}")
+
+    def get_schema(self) -> Dict[str, Any]:
+        """Returns JSON schema definition for LLM tool calling."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "Application name to check in real time (e.g. 'antigravity', 'chrome', 'vscode').",
+                    }
+                },
+                "required": ["app_name"],
+            },
+        }
+
+
+class CloseAppTool(BaseTool):
+    """Tool that safely closes an open user application by closing its windows cleanly."""
+
+    name: str = "close_app"
+    description: str = (
+        "Safely closes a currently open desktop application (such as 'notepad', 'chrome', "
+        "'antigravity', 'calculator', 'spotify') and confirms it is closed."
+    )
+
+    def run(self, app_name: str, **kwargs: Any) -> ToolResult:
+        """Safely close open windows/processes for app_name."""
+        try:
+            if not app_name or not str(app_name).strip():
+                return ToolResult(success=False, data=None, message="app_name is required.")
+            from tools.desktop_state import close_app_windows_or_processes
+
+            result = close_app_windows_or_processes(str(app_name).strip())
+            return ToolResult(
+                success=bool(result.get("success")),
+                data=result,
+                message=str(result.get("message") or f"Processed close for '{app_name}'."),
+            )
+        except Exception as exc:
+            return ToolResult(success=False, data=None, message=f"Failed to close '{app_name}': {exc}")
+
+    def get_schema(self) -> Dict[str, Any]:
+        """Returns JSON schema definition for LLM tool calling."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "Application name to close (e.g. 'chrome', 'antigravity', 'notepad').",
+                    }
+                },
+                "required": ["app_name"],
+            },
         }

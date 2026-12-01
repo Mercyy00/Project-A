@@ -10,7 +10,7 @@ def test_electron_package_json():
     assert pkg_path.exists(), "desktop/package.json must exist"
 
     data = json.loads(pkg_path.read_text(encoding="utf-8"))
-    assert data["name"] == "jarvis-desktop"
+    assert data["name"] == "vajra-desktop"
     assert data["main"] == "main.js"
     assert "start" in data["scripts"]
     assert "dist" in data["scripts"]
@@ -18,8 +18,8 @@ def test_electron_package_json():
     assert "electron-builder" in data["devDependencies"]
 
     build_cfg = data.get("build", {})
-    assert build_cfg.get("appId") == "ai.jarvis.desktop"
-    assert build_cfg.get("productName") == "JARVIS"
+    assert build_cfg.get("appId") == "ai.vajra.desktop"
+    assert build_cfg.get("productName") == "VAJRA"
     assert "win" in build_cfg
     assert "mac" in build_cfg
 

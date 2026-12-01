@@ -13,6 +13,7 @@ Implements Day 5 Acceptance Criteria:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -101,6 +102,9 @@ def select_theme_for_topic(topic: str, user_override: Optional[str] = None) -> s
 
     # Specific theme phrase checks
     phrase_map = [
+        ("obsidian gold", "obsidian_gold"),
+        ("champagne gold", "obsidian_gold"),
+        ("jarvis style", "obsidian_gold"),
         ("ocean depths", "ocean_depths"),
         ("forest moss", "forest_moss"),
         ("tech innovation", "tech_innovation"),
@@ -115,32 +119,35 @@ def select_theme_for_topic(topic: str, user_override: Optional[str] = None) -> s
         if phrase in clean_topic:
             return canonical
 
-    # 3. Semantic keyword mapping across all 10 themes
+    # 3. Semantic & style keyword mapping across all themes
+    if re.search(r"\b(?:obsidian|champagne|gold|jarvis|luxury|premium|prestige)\b", clean_topic):
+        return "obsidian_gold"
+
     if re.search(r"\b(?:ocean|marine|maritime|sea|underwater|water|aqua|aquatic|coral|naval|deep sea|tsunami)\b", clean_topic):
         return "ocean_depths"
 
     if re.search(r"\b(?:nature|forest|moss|green|sustainability|eco|ecology|environmental|climate|renewable|solar|wind|agriculture|botany|wildlife|carbon)\b", clean_topic):
         return "forest_moss"
 
-    if re.search(r"\b(?:finance|banking|board|boardroom|executive|investor|investment|wealth|quarterly|annual report|cfo|ceo|fund|fiscal|audit|capital|hedge)\b", clean_topic):
+    if re.search(r"\b(?:finance|banking|board|boardroom|executive|investor|investment|wealth|quarterly|annual report|cfo|ceo|fund|fiscal|audit|capital|hedge|academic|research paper|thesis|monograph|textbook)\b", clean_topic):
         return "midnight_executive"
 
     if re.search(r"\b(?:dark|gaming|hacker|hacking|stealth|tactical|ops|mw|modern warfare|terminal|matrix|cyberpunk|espionage|warfare)\b", clean_topic):
         return "dark_pro"
 
-    if re.search(r"\b(?:ai|artificial intelligence|machine learning|deep learning|neural|quantum|robotics|robot|software|hardware|cyber|cybersecurity|crypto|blockchain|cloud|microservices|algorithm|data science)\b", clean_topic):
+    if re.search(r"\b(?:ai|artificial intelligence|machine learning|deep learning|neural|quantum|robotics|robot|software|hardware|cyber|cybersecurity|crypto|blockchain|cloud|microservices|algorithm|data science|futuristic|sci.?fi)\b", clean_topic):
         return "tech_innovation"
 
-    if re.search(r"\b(?:art|creative|design|music|entertainment|media|culture|animation|festival|vibrant|colourful|colorful)\b", clean_topic):
+    if re.search(r"\b(?:art|creative|design|music|entertainment|media|culture|animation|festival|vibrant|colourful|colorful|stylish)\b", clean_topic):
         return "colourful"
 
     if re.search(r"\b(?:terracotta|earth|ceramic|food|culinary|cooking|restaurant|coffee|cafe|bakery|craft|pottery|autumn|warm)\b", clean_topic):
         return "warm_terracotta"
 
-    if re.search(r"\b(?:sunset|boulevard|luxury|fashion|lifestyle|resort|hospitality|hotel|travel|vacation|wellness|spa|rose)\b", clean_topic):
+    if re.search(r"\b(?:sunset|boulevard|fashion|lifestyle|resort|hospitality|hotel|travel|vacation|wellness|spa|rose|aesthetic)\b", clean_topic):
         return "sunset_boulevard"
 
-    if re.search(r"\b(?:minimal|minimalist|monochrome|stark|black and white|zen|simple|clean architecture|editorial|pure)\b", clean_topic):
+    if re.search(r"\b(?:minimal|minimalist|monochrome|stark|black and white|zen|simple|clean architecture|editorial|pure|sleek)\b", clean_topic):
         return "modern_minimalist"
 
     # Default to executive clean light
@@ -448,13 +455,17 @@ def plan_document_stage(
 
     model_name = get_document_model()
 
-    # Determine target section count
+    # Determine target section count (supports short briefs up to 100-200+ page monographs)
     if pages is not None:
-        if pages >= 10:
+        clamped_pages = min(250, max(1, int(pages)))
+        if clamped_pages >= 15:
+            # ~1.7-2 pages per deep chapter across rich elements & tables
+            target_count = min(115, max(12, round(clamped_pages * 0.58)))
+        elif clamped_pages >= 10:
             target_count = 10
-        elif pages >= 6:
+        elif clamped_pages >= 6:
             target_count = 7
-        elif pages >= 4:
+        elif clamped_pages >= 4:
             target_count = 5
         else:
             target_count = 3
@@ -480,6 +491,19 @@ def plan_document_stage(
     if sources:
         source_context = (
             f"\nVerified source material:\n{json.dumps(sources, ensure_ascii=False)}"
+        )
+
+    # For large documents (15-250 pages -> 12-115 chapters), plan Parts first then expand chapters concurrently
+    if target_count > 14:
+        return _plan_large_document_parts(
+            client_api_key=api_key,
+            model_name=model_name,
+            topic=topic,
+            lang_desc=lang_desc,
+            resolved_doc_type=resolved_doc_type,
+            preferred_theme=preferred_theme,
+            target_count=target_count,
+            source_context=source_context,
         )
 
     prompt = (
@@ -532,6 +556,88 @@ def plan_document_stage(
     return plan
 
 
+def _plan_large_document_parts(
+    client_api_key: str,
+    model_name: str,
+    topic: str,
+    lang_desc: str,
+    resolved_doc_type: str,
+    preferred_theme: str,
+    target_count: int,
+    source_context: str = "",
+) -> Dict[str, Any]:
+    """Plan a 15-250 page monograph cleanly by dividing Parts first and expanding chapters in parallel."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=client_api_key)
+    num_parts = min(14, max(4, (target_count + 6) // 7))
+    chapters_per_part = max(3, round(target_count / num_parts))
+
+    macro_prompt = (
+        f"You are architecting a comprehensive multi-chapter {resolved_doc_type.replace('_', ' ')} on: '{topic}'.\n"
+        f"Language: {lang_desc}. Recommended visual theme: {preferred_theme}.\n"
+        f"Design the book meta plus {num_parts} distinct, non-overlapping Parts (modules) so the full book can span ~{target_count} chapters.\n"
+        f"Output ONLY raw JSON matching DOCUMENT_PLAN_SCHEMA where 'sections' lists the {num_parts} top-level Parts cleanly."
+        f"{source_context}"
+    )
+    try:
+        macro_resp = client.models.generate_content(
+            model=model_name,
+            contents=macro_prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_json_schema=DOCUMENT_PLAN_SCHEMA,
+            ),
+        )
+    except Exception:
+        macro_resp = client.models.generate_content(
+            model=model_name,
+            contents=macro_prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+        )
+    plan = json.loads(_clean_json_text(macro_resp.text or ""))
+    if not isinstance(plan, dict) or not plan.get("sections"):
+        raise DocumentGenerationError("Gemini failed to plan macro Parts for long document.")
+
+    parts = list(plan.get("sections") or [])[:num_parts]
+
+    def _expand_part(part_idx: int, part_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
+        part_title = part_obj.get("heading", f"Part {part_idx + 1}")
+        part_goal = part_obj.get("goal", "")
+        sub_prompt = (
+            f"You are expanding Part {part_idx + 1} ('{part_title}') of '{plan.get('title', topic)}'.\n"
+            f"Part focus: {part_goal}\nLanguage: {lang_desc}.\n"
+            f"Generate EXACTLY {chapters_per_part} distinct, progressive chapters for this Part.\n"
+            f"Prefix each heading with 'Chapter {part_idx + 1}.<num>: <Title>' and specify goal, key_aspects, and suggested_visual ('metrics'|'table'|'callout'|'code'|'none').\n"
+            f"Return ONLY raw JSON array of objects."
+        )
+        try:
+            sub_resp = client.models.generate_content(
+                model=model_name,
+                contents=sub_prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            chaps = json.loads(_clean_json_text(sub_resp.text or ""))
+            if isinstance(chaps, dict) and isinstance(chaps.get("sections"), list):
+                chaps = chaps["sections"]
+            if isinstance(chaps, list) and chaps:
+                return [c for c in chaps if isinstance(c, dict)]
+        except Exception as exc:
+            logger.debug("Part expansion fallback for %s: %s", part_title, exc)
+        return [part_obj]
+
+    expanded: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(parts)))) as pool:
+        for group in pool.map(lambda item: _expand_part(item[0], item[1]), enumerate(parts)):
+            expanded.extend(group)
+
+    plan["sections"] = expanded[: max(target_count, len(expanded))]
+    if "document_type" not in plan or plan["document_type"] not in DOCUMENT_TYPES:
+        plan["document_type"] = resolved_doc_type
+    return plan
+
+
 def write_section_stage(
     topic: str,
     section_plan: Dict[str, Any],
@@ -539,6 +645,7 @@ def write_section_stage(
     language: str = "en",
     reference_material: Any = None,
     quality_feedback: Optional[str] = None,
+    long_form: bool = False,
 ) -> Dict[str, Any]:
     """Stage 2: Author substantive, non-generic section narrative with rich elements."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -586,6 +693,7 @@ def write_section_stage(
 
     feedback_block = f"\nREVISION REQUIREMENT: {quality_feedback}\n" if quality_feedback else ""
 
+    word_target = "450-650 words across 4-5 rich paragraphs" if long_form else "200-350 words across 2-3 clear paragraphs"
     prompt = (
         f"You are writing a {doc_type.replace('_', ' ')} for {audience} (tone: {tone}).\n"
         f"Document Title: '{doc_title}'\n"
@@ -595,7 +703,7 @@ def write_section_stage(
         f"Language: Write entirely in {lang_desc}.\n\n"
         f"CONTENT RULES (STRICT):\n"
         f"1. Every sentence must contain information specific to '{topic}' — omit any generic sentence that could apply to another subject unchanged.\n"
-        f"2. Write 200-350 words across 2-3 clear paragraphs separated by blank lines (\\n\\n) in 'text'. Include concrete numbers, mechanisms, named examples, or trade-offs.\n"
+        f"2. Write {word_target} separated by blank lines (\\n\\n) in 'text'. Include concrete numbers, mechanisms, named examples, or trade-offs.\n"
         f"3. Do NOT use empty buzzwords or filler phrases ('comprehensive analysis', 'strategic framework', 'key insights', 'robust architecture', 'paradigm shift', 'cutting-edge technology', 'in today's rapidly evolving', 'leveraging the power of', 'seamless integration').\n"
         f"4. 'bullets': Provide 3-5 crisp, specific observations (omit bullets if prose alone is stronger).\n"
         f"{visual_instruction}\n"
@@ -694,7 +802,10 @@ def generate_multistage_document(
                 "bullets": [],
             })
 
-        for idx, sec_plan in enumerate(section_blueprints):
+        is_long_form = bool((pages is not None and pages >= 15) or len(section_blueprints) >= 12)
+
+        def _draft_one(item: Tuple[int, Dict[str, Any]]) -> Dict[str, Any]:
+            idx, sec_plan = item
             logger.info("  Drafting chapter %d/%d: '%s'...", idx + 1, len(section_blueprints), sec_plan.get("heading"))
             try:
                 sec_content = write_section_stage(
@@ -703,8 +814,8 @@ def generate_multistage_document(
                     doc_context=plan,
                     language=language,
                     reference_material=reference_material,
+                    long_form=is_long_form,
                 )
-                # Quality gate: check for high filler density on live generated sections
                 sec_text = " ".join([str(sec_content.get("text") or "")] + [str(b) for b in (sec_content.get("bullets") or [])])
                 if filler_score(sec_text) >= 0.25:
                     logger.info("  Quality gate flagged filler in '%s'; regenerating once...", sec_plan.get("heading"))
@@ -715,6 +826,7 @@ def generate_multistage_document(
                             doc_context=plan,
                             language=language,
                             reference_material=reference_material,
+                            long_form=is_long_form,
                             quality_feedback=(
                                 "Previous draft contained generic filler phrases. Rewrite with concrete facts, "
                                 "specific mechanisms, and zero buzzwords."
@@ -722,14 +834,21 @@ def generate_multistage_document(
                         )
                     except Exception:
                         pass
-                detailed_sections.append(sec_content)
+                return sec_content
             except Exception as sec_exc:
                 logger.warning("Failed drafting detailed section '%s': %s. Using basic section.", sec_plan.get("heading"), sec_exc)
-                detailed_sections.append({
+                return {
                     "heading": sec_plan.get("heading", f"Section {idx + 1}"),
                     "text": sec_plan.get("goal", ""),
                     "bullets": sec_plan.get("key_aspects", []),
-                })
+                }
+
+        if len(section_blueprints) >= 6:
+            with ThreadPoolExecutor(max_workers=min(6, len(section_blueprints))) as pool:
+                detailed_sections.extend(pool.map(_draft_one, enumerate(section_blueprints)))
+        else:
+            for item in enumerate(section_blueprints):
+                detailed_sections.append(_draft_one(item))
 
         from creator.tools import _normalize_sections
         normalized = _normalize_sections(detailed_sections)

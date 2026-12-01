@@ -74,7 +74,10 @@ class BrowserControlTool(BaseTool):
                             "open",
                             "new_tab",
                             "close_tab",
+                            "close_all_tabs",
                             "close_browser",
+                            "list_tabs",
+                            "list_closed_tabs",
                             "navigate",
                             "search",
                             "next_tab",
@@ -278,6 +281,11 @@ class BrowserControlTool(BaseTool):
                 if browser and browser.lower() != "default":
                     launched = self._launch_specific_browser(browser.lower(), target_url)
                     if launched:
+                        try:
+                            from tools.desktop_state import DesktopStateMonitor
+                            DesktopStateMonitor.get_instance().record_tab_opened(target_url, url=target_url, browser=browser)
+                        except Exception:
+                            pass
                         res = ToolResult(
                             success=True,
                             data={"browser": browser, "url": target_url, "action": act},
@@ -287,6 +295,11 @@ class BrowserControlTool(BaseTool):
                         return res
 
                 webbrowser.open(target_url, new=1)
+                try:
+                    from tools.desktop_state import DesktopStateMonitor
+                    DesktopStateMonitor.get_instance().record_tab_opened(target_url, url=target_url, browser=browser)
+                except Exception:
+                    pass
                 res = ToolResult(
                     success=True,
                     data={"url": target_url, "action": act},
@@ -296,7 +309,7 @@ class BrowserControlTool(BaseTool):
                 return res
 
             # ─────────────────────────────────────────────────────────────
-            # 2. TAB CONTROLS (NEW, CLOSE, NEXT, PREV, SWITCH, REOPEN)
+            # 2. TAB CONTROLS (NEW, CLOSE, NEXT, PREV, SWITCH, REOPEN, LIST)
             # ─────────────────────────────────────────────────────────────
             elif act == "new_tab":
                 target_url = url or ""
@@ -304,6 +317,11 @@ class BrowserControlTool(BaseTool):
                     if not target_url.startswith(("http://", "https://")):
                         target_url = "https://" + target_url
                     webbrowser.open_new_tab(target_url)
+                    try:
+                        from tools.desktop_state import DesktopStateMonitor
+                        DesktopStateMonitor.get_instance().record_tab_opened(target_url, url=target_url, browser=browser)
+                    except Exception:
+                        pass
                     res = ToolResult(
                         success=True,
                         data={"url": target_url, "action": act},
@@ -314,6 +332,11 @@ class BrowserControlTool(BaseTool):
                     success = self._send_hotkey(["ctrl", "t"])
                     if not success:
                         webbrowser.open_new_tab("https://www.google.com")
+                    try:
+                        from tools.desktop_state import DesktopStateMonitor
+                        DesktopStateMonitor.get_instance().record_tab_opened("New Tab", browser=browser)
+                    except Exception:
+                        pass
                     res = ToolResult(
                         success=True,
                         data={"action": act},
@@ -323,13 +346,108 @@ class BrowserControlTool(BaseTool):
                 return res
 
             elif act in ("close_tab", "close_current_tab"):
+                from tools.desktop_state import DesktopStateMonitor, close_app_windows_or_processes
+
+                monitor = DesktopStateMonitor.get_instance()
+                before_state = monitor.refresh_browser_state(scan_uia=True)
+                closed_title = before_state.get("active_tab")
+
                 self._focus_browser_window(browser)
                 success = self._send_hotkey(["ctrl", "w"])
+                closed_entry = None
+                browser_closed = False
+                after_state: Dict[str, Any] = {"browser_open": False, "open_tabs": [], "open_count": 0, "closed_tabs": []}
+
+                if success:
+                    closed_entry = monitor.record_tab_closed(closed_title)
+                    time.sleep(0.25)
+                    after_state = monitor.refresh_browser_state(scan_uia=True)
+
+                    # Auto-close browser when zero tabs remain or only blank startup window remains after last tab
+                    remaining_titles = [t.get("title", "").lower() for t in after_state.get("open_tabs", [])]
+                    no_real_tabs_left = (
+                        after_state.get("open_count", 0) == 0
+                        or (len(remaining_titles) == 1 and remaining_titles[0] in ("new tab", "about:blank", "") and before_state.get("open_count", 0) <= 1)
+                    )
+                    if after_state.get("browser_open") and no_real_tabs_left and before_state.get("browser_open"):
+                        self._close_browser_windows(browser)
+                        monitor.record_browser_closed()
+                        after_state = monitor.refresh_browser_state(scan_uia=False)
+                        browser_closed = True
+                    elif not after_state.get("browser_open") and before_state.get("browser_open"):
+                        browser_closed = True
+
+                closed_name = (closed_entry or {}).get("title") or closed_title or "active tab"
+                if not success:
+                    msg = "Failed to dispatch close tab command."
+                elif browser_closed:
+                    msg = f"Closed '{closed_name}'. All tabs are now closed, so the browser has closed too."
+                else:
+                    rem = after_state.get("open_count", 0)
+                    msg = f"Closed tab '{closed_name}'. {rem} tab(s) remain open."
+
                 res = ToolResult(
                     success=success,
-                    data={"action": act},
-                    message="Active browser tab closed." if success else "Failed to dispatch close tab command.",
+                    data={
+                        "action": act,
+                        "closed_tab": closed_entry,
+                        "browser_closed": browser_closed,
+                        "open_tabs": after_state.get("open_tabs", []),
+                        "closed_tabs": after_state.get("closed_tabs", []),
+                    },
+                    message=msg,
                 )
+                log_action(self.name, args_payload, res.message)
+                return res
+
+            elif act in ("close_all_tabs", "close_all"):
+                from tools.desktop_state import DesktopStateMonitor
+
+                monitor = DesktopStateMonitor.get_instance()
+                before_state = monitor.refresh_browser_state(scan_uia=True)
+                self._close_browser_windows(browser)
+                monitor.record_browser_closed()
+                after_state = monitor.refresh_browser_state(scan_uia=False)
+                res = ToolResult(
+                    success=not after_state.get("browser_open"),
+                    data={
+                        "action": "close_all_tabs",
+                        "closed_count": len(before_state.get("open_tabs", [])),
+                        "browser_closed": not after_state.get("browser_open"),
+                        "closed_tabs": after_state.get("closed_tabs", []),
+                    },
+                    message="Closed all open tabs and closed the browser window.",
+                )
+                log_action(self.name, args_payload, res.message)
+                return res
+
+            elif act in ("list_tabs", "open_tabs", "inspect_tabs"):
+                from tools.desktop_state import DesktopStateMonitor
+
+                state = DesktopStateMonitor.get_instance().refresh_browser_state(scan_uia=True)
+                if not state.get("browser_open") and not state.get("open_tabs"):
+                    msg = "No browser window or tabs are currently open."
+                else:
+                    titles = [t["title"] for t in state.get("open_tabs", [])]
+                    msg = (
+                        f"Browser is open with {len(titles)} tab(s): {', '.join(titles)}. "
+                        f"Recently closed tabs: {len(state.get('closed_tabs', []))}."
+                    )
+                res = ToolResult(success=True, data=state, message=msg)
+                log_action(self.name, args_payload, res.message)
+                return res
+
+            elif act in ("list_closed_tabs", "closed_tabs"):
+                from tools.desktop_state import DesktopStateMonitor
+
+                state = DesktopStateMonitor.get_instance().refresh_browser_state(scan_uia=True)
+                closed = state.get("closed_tabs", [])
+                if not closed:
+                    msg = "No closed tabs recorded in this session."
+                else:
+                    names = [c["title"] for c in closed[:8]]
+                    msg = f"Recently closed tabs ({len(closed)}): {', '.join(names)}."
+                res = ToolResult(success=True, data={"closed_tabs": closed, "open_tabs": state.get("open_tabs", [])}, message=msg)
                 log_action(self.name, args_payload, res.message)
                 return res
 
@@ -374,10 +492,18 @@ class BrowserControlTool(BaseTool):
                 # Ctrl+Shift+T reopens the last closed tab
                 self._focus_browser_window(browser)
                 success = self._send_hotkey(["ctrl", "shift", "t"])
+                restored = None
+                if success:
+                    try:
+                        from tools.desktop_state import DesktopStateMonitor
+                        restored = DesktopStateMonitor.get_instance().record_tab_reopened()
+                    except Exception:
+                        pass
+                title_note = f" ('{restored['title']}')" if restored and restored.get("title") else ""
                 res = ToolResult(
                     success=success,
-                    data={"action": "reopen_tab"},
-                    message="Reopened previously closed tab.",
+                    data={"action": "reopen_tab", "restored_tab": restored},
+                    message=f"Reopened previously closed tab{title_note}." if success else "Failed to reopen closed tab.",
                 )
                 log_action(self.name, args_payload, res.message)
                 return res
@@ -621,10 +747,17 @@ class BrowserControlTool(BaseTool):
 
             elif act in ("close_browser", "close_window"):
                 self._focus_browser_window(browser)
-                success = self._send_hotkey(["alt", "f4"])
+                success = self._close_browser_windows(browser)
+                if not success:
+                    success = self._send_hotkey(["alt", "f4"])
+                try:
+                    from tools.desktop_state import DesktopStateMonitor
+                    DesktopStateMonitor.get_instance().record_browser_closed()
+                except Exception:
+                    pass
                 res = ToolResult(
                     success=success,
-                    data={"action": act},
+                    data={"action": act, "browser_closed": success},
                     message="Browser window closed." if success else "Failed to dispatch close browser command.",
                 )
                 log_action(self.name, args_payload, res.message)
@@ -634,8 +767,8 @@ class BrowserControlTool(BaseTool):
                 res = ToolResult(
                     success=False,
                     message=(
-                        f"Unsupported browser action '{action}'. Valid actions include: 'open', 'new_tab', 'close_tab', "
-                        "'next_tab', 'prev_tab', 'switch_tab', 'reopen_tab', 'scroll_down', 'scroll_up', 'reload', "
+                        f"Unsupported browser action '{action}'. Valid actions include: 'open', 'new_tab', 'close_tab', 'close_all_tabs', "
+                        "'list_tabs', 'list_closed_tabs', 'next_tab', 'prev_tab', 'switch_tab', 'reopen_tab', 'scroll_down', 'scroll_up', 'reload', "
                         "'back', 'forward', 'zoom_in', 'zoom_out', 'fullscreen', 'search', 'click_link', 'close_browser'."
                     ),
                 )
@@ -647,6 +780,30 @@ class BrowserControlTool(BaseTool):
             res = ToolResult(success=False, message=f"Browser control failed: {str(exc)}")
             log_action(self.name, args_payload, res.message)
             return res
+
+    def _close_browser_windows(self, browser: Optional[str] = None) -> bool:
+        """Close active browser windows cleanly using WM_CLOSE with Alt+F4 fallback."""
+        try:
+            from tools.desktop_state import list_live_windows
+
+            target = (browser or "").lower().strip()
+            wins = list_live_windows(browser_only=True)
+            if target and target != "default":
+                filtered = [w for w in wins if target in (w.get("exe") or "") or target in w.get("title", "").lower()]
+                if filtered:
+                    wins = filtered
+
+            if os.name == "nt" and wins:
+                import ctypes
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                WM_CLOSE = 0x0010
+                for w in wins:
+                    user32.PostMessageW(w["hwnd"], WM_CLOSE, 0, 0)
+                time.sleep(0.25)
+                return True
+        except Exception as exc:
+            logger.debug("WM_CLOSE browser failed: %s", exc)
+        return self._send_hotkey(["alt", "f4"])
 
     def _send_hotkey(self, keys: List[str]) -> bool:
         """Dispatches native hotkey via pyautogui or pywin32."""

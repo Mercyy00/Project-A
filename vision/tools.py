@@ -638,7 +638,62 @@ class ExplainCodeOnScreenTool(BaseTool):
         }
 
 
-# Expose TOOLS list for automatic auto-loading by tools/registry.py
+class AnalyzeCameraTool(BaseTool):
+    """Tool for analyzing physical-world objects, whiteboards, or handwritten notes via webcam."""
+
+    name: str = "analyze_camera"
+    description: str = (
+        "Captures a frame from the webcam (or analyzes a provided camera image) to read handwritten "
+        "notes, whiteboards, circuits, or physical objects using AI vision."
+    )
+
+    def run(
+        self,
+        prompt: str = "Describe what is in front of the camera and transcribe any text or diagrams.",
+        image_path: Optional[str] = None,
+        **kwargs: Any,
+    ) -> ToolResult:
+        """Capture and analyze a camera frame."""
+        try:
+            from vision.camera import analyze_camera_image
+
+            result = analyze_camera_image(prompt=prompt, image_path=image_path)
+            return ToolResult(
+                success=True,
+                data=result,
+                message=result["analysis"],
+            )
+        except Exception as exc:
+            logger.exception("AnalyzeCameraTool execution failed: %s", exc)
+            return ToolResult(
+                success=False,
+                data=None,
+                message=f"Camera vision unavailable: {exc}",
+            )
+
+    def get_schema(self) -> Dict[str, Any]:
+        """Return JSON schema for LLM function calling."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "What to examine, transcribe, or solve in the camera frame.",
+                    },
+                    "image_path": {
+                        "type": "string",
+                        "description": "Optional path to an already-captured camera image.",
+                    },
+                },
+                "required": [],
+            },
+        }
+
+
+# Expose TOOLS list (6 Sprint Pair C tools) and CAMERA_TOOLS for automatic auto-loading by tools/registry.py
 TOOLS: List[BaseTool] = [
     ScreenshotTool(),
     DescribeScreenTool(),
@@ -646,4 +701,8 @@ TOOLS: List[BaseTool] = [
     ClickElementTool(),
     DoOnScreenTool(),
     ExplainCodeOnScreenTool(),
+]
+
+CAMERA_TOOLS: List[BaseTool] = [
+    AnalyzeCameraTool(),
 ]

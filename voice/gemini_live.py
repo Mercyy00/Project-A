@@ -136,9 +136,21 @@ class GeminiLiveEngine:
             "Keep all conversational responses extremely crisp, natural, and under 15 words. "
             "Speak smoothly with natural cadence and realistic human tone. "
             "Let the user finish each utterance before answering. Never speak over the user; "
-            "if they begin speaking while you are talking, stop and listen until they finish."
+            "if they begin speaking while you are talking, stop and listen until they finish.\n"
+            "REAL-TIME DESKTOP STATE PROTOCOL: You must NEVER guess from memory whether an app (like Antigravity, Chrome, VS Code, or Notepad) "
+            "or browser tab is currently open or closed. ALWAYS call check_app_status, list_windows, close_app, or "
+            "browser_control(action='list_tabs' | 'list_closed_tabs' | 'close_tab' | 'close_all_tabs') to verify or update live desktop state.\n"
+            "HUMAN MESSAGE COMPOSER PROTOCOL: Whenever the user gives rough words, keywords, or short notes to message or email someone "
+            "(e.g. 'tell Aryan late traffic 20 min' or 'draft a message to Prof Sharma sick today and send it'), NEVER send raw fragmented words verbatim; "
+            "ALWAYS use compose_and_send_message to craft a natural, warm, human-sounding message (matching casual vs polite/formal recipient tone) and send or preview as requested."
         )
-        return DEFAULT_SYSTEM_PROMPT + live_mandate
+        live_ctx = ""
+        try:
+            from tools.desktop_state import DesktopStateMonitor
+            live_ctx = DesktopStateMonitor.get_instance().format_live_context_prompt(scan_uia=False)
+        except Exception:
+            live_ctx = ""
+        return DEFAULT_SYSTEM_PROMPT + live_mandate + (f"\n\n{live_ctx}" if live_ctx else "")
 
     def _discover_tools(self) -> List[Callable[..., Any]]:
         """Retrieve system tools from JarvisBrain for function calling."""
@@ -181,7 +193,7 @@ class GeminiLiveEngine:
             "output_audio_transcription": {},
             "input_audio_transcription": types.AudioTranscriptionConfig(
                 language_codes=["en-IN"],
-                custom_vocabulary=["JARVIS"],
+                custom_vocabulary=["VAJRA", "JARVIS"],
             ),
             "realtime_input_config": types.RealtimeInputConfig(
                 automatic_activity_detection=types.AutomaticActivityDetection(
@@ -461,7 +473,7 @@ class GeminiLiveEngine:
                                 if clean_out not in joined_out:
                                     out_buf.append(clean_out)
                                     live_out = " ".join(out_buf)
-                                    sys.stdout.write(f"\r[JARVIS]: {live_out}")
+                                    sys.stdout.write(f"\r[VAJRA]: {live_out}")
                                     sys.stdout.flush()
                                     self._notify({"type": "voice_live_speaking", "text": live_out})
 
@@ -481,13 +493,33 @@ class GeminiLiveEngine:
                                 sys.stdout.write(f"\r[YOU]: {full_in}\n")
                                 self._notify({"type": "voice_turn", "speaker": "user", "text": full_in})
                             if full_out:
-                                sys.stdout.write(f"[JARVIS]: {full_out}\n\n")
+                                sys.stdout.write(f"[VAJRA]: {full_out}\n\n")
                                 self._notify({"type": "voice_turn", "speaker": "assistant", "text": full_out})
                                 try:
                                     from memory.storage import MemoryManager
+                                    from memory.auto_extractor import auto_update_memory
+
+                                    mgr = MemoryManager()
                                     if full_in and full_in.strip():
-                                        asyncio.create_task(MemoryManager().save_interaction(role="user", content=full_in))
-                                    asyncio.create_task(MemoryManager().save_interaction(role="assistant", content=full_out))
+                                        asyncio.create_task(mgr.save_interaction(role="user", content=full_in))
+                                    asyncio.create_task(mgr.save_interaction(role="assistant", content=full_out))
+
+                                    async def _extract_voice_memory() -> None:
+                                        res = await auto_update_memory(
+                                            user_text=full_in,
+                                            assistant_text=full_out,
+                                            memory_manager=mgr,
+                                            use_llm=True,
+                                        )
+                                        if res.get("updated"):
+                                            self._notify({
+                                                "type": "memory_updated",
+                                                "saved_facts": res.get("saved_facts", []),
+                                                "saved_notes": res.get("saved_notes", []),
+                                            })
+
+                                    if full_in and full_in.strip():
+                                        asyncio.create_task(_extract_voice_memory())
                                 except Exception:
                                     pass
                             in_buf.clear()
@@ -525,20 +557,35 @@ class GeminiLiveEngine:
                                 print(f"\n[*] [LIVE TOOL] Skipping already executed tool call: {fn_name} (id={fc_id})")
                                 res_str = "Task was already completed successfully in previous turn."
                             else:
+                                from tools.registry import describe_tool_action
+
                                 self._executed_tool_ids.add(fc_id)
-                                print(f"\n[*] [LIVE TOOL] Executing: {fn_name}({fn_args})")
-                                sys.stdout.write(f"[*] Executing task: {fn_name}...\n")
+                                task_running = describe_tool_action(fn_name, fn_args, completed=False)
+                                print(f"\n[*] [LIVE TOOL] {task_running} ({fn_name}({fn_args}))")
+                                sys.stdout.write(f"[*] {task_running}\n")
                                 sys.stdout.flush()
-                                self._notify({"type": "tool_step", "text": f"Executing: {fn_name}..."})
+                                self._notify({
+                                    "type": "tool_step",
+                                    "tool": fn_name,
+                                    "task": task_running,
+                                    "completed": False,
+                                    "text": task_running,
+                                })
                                 try:
                                     # Offload tool execution to background worker thread so audio streaming and websocket loop stay alive
                                     res = await asyncio.to_thread(execute_tool, fn_name, fn_args)
                                     res_str = res.to_llm_string()
                                 except Exception as exc:
                                     res_str = f"[FAILED] Tool error: {exc}"
-                                self._notify({"type": "tool_step", "text": f"Completed: {fn_name}"})
+                                task_done = describe_tool_action(fn_name, fn_args, completed=True)
+                                self._notify({
+                                    "type": "tool_step",
+                                    "tool": fn_name,
+                                    "task": task_done,
+                                    "completed": True,
+                                    "text": task_done,
+                                })
 
-                            self._notify({"type": "tool_step", "text": f"{fn_name}({fn_args})"})
                             responses.append(
                                 types.FunctionResponse(
                                     name=fn_name,
@@ -573,7 +620,7 @@ class GeminiLiveEngine:
         out_task = asyncio.create_task(self._audio_output_worker())
 
         print("\n" + "=" * 62)
-        print(f"   PROJECT JARVIS - GEMINI LIVE FULL-DUPLEX ENGINE")
+        print(f"   PROJECT VAJRA - GEMINI LIVE FULL-DUPLEX ENGINE")
         print(f"   Voice: {self.voice_name} | Latency: Real-Time (<800ms)")
         print(f"   Acoustic Barge-In: Active | Tools: {len(self._discover_tools())} Registered")
         print("=" * 62)

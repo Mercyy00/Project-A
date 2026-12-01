@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 PORT = int(os.getenv("SERVER_PORT", "8000"))
 HOST = os.getenv("SERVER_HOST", "127.0.0.1")
 URL = f"http://{HOST}:{PORT}/"
-APP_TITLE = "J.A.R.V.I.S. // Autonomous Desktop Assistant"
+APP_TITLE = "VAJRA // Autonomous Desktop Assistant"
 
 
 def is_server_ready(host: str = HOST, port: int = PORT, timeout: float = 0.25) -> bool:
@@ -51,12 +51,12 @@ def start_backend_thread(host: str = HOST, port: int = PORT) -> threading.Thread
 
 def _keep_server_alive() -> None:
     """Keep the main process alive while the daemon backend thread serves requests."""
-    print("[*] Browser UI active. Press Ctrl+C to stop JARVIS...")
+    print("[*] Browser UI active. Press Ctrl+C to stop VAJRA...")
     try:
         while True:
             time.sleep(1.0)
     except KeyboardInterrupt:
-        print("\n[*] Shutting down JARVIS...")
+        print("\n[*] Shutting down VAJRA...")
 
 
 def launch_native_app_window(url: str = URL) -> None:
@@ -94,7 +94,7 @@ def launch_native_app_window(url: str = URL) -> None:
                     exe,
                     f"--app={url}",
                     "--window-size=1366,850",
-                    "--app-id=jarvis-desktop-assistant",
+                    "--app-id=vajra-desktop-assistant",
                 ])
                 proc.wait()
                 return
@@ -119,11 +119,11 @@ def launch_native_app_window(url: str = URL) -> None:
 def main() -> None:
     """Main desktop application entrypoint."""
     print("=" * 60)
-    print("     PROJECT J.A.R.V.I.S. - DESKTOP APPLICATION")
+    print("     PROJECT VAJRA - DESKTOP APPLICATION")
     print("=" * 60)
 
     if not is_server_ready(HOST, PORT):
-        print(f"[*] Starting local JARVIS backend on {URL}...")
+        print(f"[*] Starting local VAJRA backend on {URL}...")
         start_backend_thread(HOST, PORT)
         # Wait up to 10 seconds for backend to initialize
         for _ in range(50):

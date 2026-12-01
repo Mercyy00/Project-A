@@ -27,6 +27,7 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     HRFlowable,
     Image as RLImage,
+    KeepTogether,
     PageBreak,
     Paragraph,
     Preformatted,
@@ -167,9 +168,29 @@ def _split_paragraphs(text: str) -> List[str]:
     return blocks or [raw]
 
 
+def _clean_math_notation(text: str) -> str:
+    """Convert common inline LaTeX syntax to clean Unicode mathematical notation."""
+    s = str(text or "")
+    for pat, rep in (
+        (r"\\subseteq", "⊆"),
+        (r"\\subset", "⊂"),
+        (r"\\in\b", "∈"),
+        (r"\\times", "×"),
+        (r"\\cdot", "·"),
+        (r"\\leq", "≤"),
+        (r"\\geq", "≥"),
+        (r"\\neq", "≠"),
+        (r"\\approx", "≈"),
+        (r"\\{", "{"),
+        (r"\\}", "}"),
+    ):
+        s = re.sub(pat, rep, s)
+    return s.replace("\\(", "").replace("\\)", "")
+
+
 def _format_inline_markdown(text: str, code_font: str = "Courier") -> str:
     """Convert inline markdown (`code`, **bold**, *italic*) to safe ReportLab markup."""
-    s = str(text or "")
+    s = _clean_math_notation(text)
     # Preserve simple intentional ReportLab tags / entities from callers (e.g., templates)
     placeholders: Dict[str, str] = {}
     for idx, pat in enumerate(
@@ -635,11 +656,14 @@ def make_pdf(
                         Paragraph(clean_author, meta_value_style),
                     ]]
                 else:
+                    style_label = theme_cfg["name"].replace("_", " ").title()
+                    second_lbl = "<b>STYLE:</b>" if theme_cfg.get("name") != "clean_light" else "<b>SECTIONS:</b>"
+                    second_val = style_label if theme_cfg.get("name") != "clean_light" else f"{len(sections)} Sections"
                     meta_table_data = [[
                         Paragraph("<b>FORMAT:</b>", meta_label_style),
                         Paragraph("Generated PDF", meta_value_style),
-                        Paragraph("<b>STYLE:</b>", meta_label_style),
-                        Paragraph(theme_cfg["name"].replace("_", " ").title(), meta_value_style),
+                        Paragraph(second_lbl, meta_label_style),
+                        Paragraph(second_val, meta_value_style),
                     ]]
 
                 col_w = [75, usable_width * 0.34, 65, usable_width - 140 - usable_width * 0.34]
@@ -657,8 +681,42 @@ def make_pdf(
                     ])
                 )
                 story.append(meta_table)
-                story.append(Spacer(1, 130))
-                story.append(HRFlowable(width="100%", thickness=0.75, color=border_col, spaceBefore=10, spaceAfter=15))
+                story.append(Spacer(1, 28))
+
+                # Compact chapter preview on cover page so cover feels rich & balanced
+                preview_headings = [
+                    str(s.get("heading")).strip()
+                    for s in sections
+                    if isinstance(s, dict) and s.get("heading")
+                ][:8]
+                if preview_headings:
+                    story.append(Paragraph("<b>IN THIS DOCUMENT</b>", meta_label_style))
+                    story.append(Spacer(1, 6))
+                    for p_idx, p_h in enumerate(preview_headings, start=1):
+                        pf = _pick_font(p_h, body_font, dev_font, dev_registered)
+                        story.append(Paragraph(f"{p_idx}.  {html.escape(p_h)}", ParagraphStyle("CovToc", parent=bullet_style, fontName=pf, leftIndent=6, firstLineIndent=0, textColor=sub_col, spaceAfter=3)))
+
+                story.append(Spacer(1, 24))
+                story.append(HRFlowable(width="100%", thickness=0.75, color=border_col, spaceBefore=6, spaceAfter=10))
+                story.append(PageBreak())
+
+            # Dedicated Table of Contents page across all cover variants when 6+ sections exist
+            all_headings = [
+                str(s.get("heading")).strip()
+                for s in sections
+                if isinstance(s, dict) and s.get("heading")
+            ]
+            if len(all_headings) >= 6:
+                story.append(Paragraph("Table of Contents", heading_style))
+                story.append(HRFlowable(width="100%", thickness=0.8, color=secondary_col, spaceBefore=2, spaceAfter=10))
+                for t_idx, t_h in enumerate(all_headings, start=1):
+                    tf = _pick_font(t_h, body_font, dev_font, dev_registered)
+                    story.append(
+                        Paragraph(
+                            f"<b>{t_idx}.</b> &nbsp; {html.escape(t_h)}",
+                            ParagraphStyle("FullTocItem", parent=body_style, fontName=tf, spaceAfter=4, fontSize=10.5, leading=14),
+                        )
+                    )
                 story.append(PageBreak())
         else:
             story.append(Spacer(1, 6))
@@ -677,11 +735,12 @@ def make_pdf(
         for idx, sec in enumerate(planned_sections):
             layout = sec.get("layout", "standard")
             heading = sec.get("heading")
+            sec_flowables: List[Any] = []
             if heading:
                 h_font = _pick_font(heading, head_font, dev_bold, dev_registered)
                 cur_h_style = ParagraphStyle("SecH", parent=heading_style, fontName=h_font)
-                story.append(Paragraph(heading, cur_h_style))
-                story.append(HRFlowable(width="100%", thickness=0.6, color=secondary_col, spaceBefore=1, spaceAfter=7))
+                sec_flowables.append(Paragraph(heading, cur_h_style))
+                sec_flowables.append(HRFlowable(width="100%", thickness=0.6, color=secondary_col, spaceBefore=1, spaceAfter=7))
 
             def _emit_prose() -> None:
                 body_text = sec.get("text")
@@ -692,12 +751,12 @@ def make_pdf(
                     b_font = _pick_font(para_block, body_font, dev_font, dev_registered)
                     cur_b_style = ParagraphStyle("SecB", parent=body_style, fontName=b_font)
                     formatted = _format_inline_markdown(para_block, code_font=code_font).replace("\n", "<br/>")
-                    story.append(Paragraph(formatted, cur_b_style))
+                    sec_flowables.append(Paragraph(formatted, cur_b_style))
 
             def _emit_metrics(hero: bool = False) -> None:
                 metrics = sec.get("metrics") or sec.get("bento_cards")
                 if metrics and isinstance(metrics, list):
-                    story.append(Spacer(1, 4))
+                    sec_flowables.append(Spacer(1, 4))
                     bento_tbl = _build_bento_grid(
                         metrics,
                         theme_cfg,
@@ -706,8 +765,8 @@ def make_pdf(
                         usable_width=usable_width,
                         hero=hero,
                     )
-                    story.append(bento_tbl)
-                    story.append(Spacer(1, 8))
+                    sec_flowables.append(bento_tbl)
+                    sec_flowables.append(Spacer(1, 8))
 
             def _emit_bullets(two_col: bool = False) -> None:
                 bullets = sec.get("bullets", [])
@@ -739,15 +798,15 @@ def make_pdf(
                             ("LINEBEFORE", (1, 0), (1, -1), 0.4, border_col),
                         ])
                     )
-                    story.append(b_tbl)
-                    story.append(Spacer(1, 8))
+                    sec_flowables.append(b_tbl)
+                    sec_flowables.append(Spacer(1, 8))
                 else:
                     for bullet in bullets:
                         bullet_str = str(bullet)
                         b_font = _pick_font(bullet_str, body_font, dev_font, dev_registered)
                         cur_bl_style = ParagraphStyle("SecBl", parent=bullet_style, fontName=b_font)
-                        story.append(Paragraph(f"&bull; &nbsp; {_format_inline_markdown(bullet_str, code_font=code_font)}", cur_bl_style))
-                    story.append(Spacer(1, 6))
+                        sec_flowables.append(Paragraph(f"&bull; &nbsp; {_format_inline_markdown(bullet_str, code_font=code_font)}", cur_bl_style))
+                    sec_flowables.append(Spacer(1, 6))
 
             def _emit_table() -> None:
                 table_data = sec.get("table")
@@ -791,9 +850,9 @@ def make_pdf(
                         ("RIGHTPADDING", (0, 0), (-1, -1), 8),
                     ])
                 )
-                story.append(Spacer(1, 6))
-                story.append(tbl)
-                story.append(Spacer(1, 10))
+                sec_flowables.append(Spacer(1, 6))
+                sec_flowables.append(tbl)
+                sec_flowables.append(Spacer(1, 10))
 
             def _emit_chart() -> None:
                 chart_cfg = sec.get("chart")
@@ -835,25 +894,25 @@ def make_pdf(
                     try:
                         c_img = RLImage(chart_path, width=min(440, usable_width), height=230)
                         c_img.hAlign = "CENTER"
-                        story.append(Spacer(1, 6))
-                        story.append(c_img)
-                        story.append(Spacer(1, 10))
+                        sec_flowables.append(Spacer(1, 6))
+                        sec_flowables.append(c_img)
+                        sec_flowables.append(Spacer(1, 10))
                     except Exception:
                         pass
 
             def _emit_callout() -> None:
                 callout_obj = sec.get("callout")
                 if callout_obj:
-                    story.append(Spacer(1, 4))
-                    story.append(_build_callout_box(callout_obj, theme_cfg, body_font, head_font, usable_width, dev_registered))
-                    story.append(Spacer(1, 8))
+                    sec_flowables.append(Spacer(1, 4))
+                    sec_flowables.append(_build_callout_box(callout_obj, theme_cfg, body_font, head_font, usable_width, dev_registered))
+                    sec_flowables.append(Spacer(1, 8))
 
             def _emit_code() -> None:
                 code_obj = sec.get("code")
                 if code_obj:
-                    story.append(Spacer(1, 4))
-                    story.append(_build_code_box(code_obj, theme_cfg, usable_width))
-                    story.append(Spacer(1, 8))
+                    sec_flowables.append(Spacer(1, 4))
+                    sec_flowables.append(_build_code_box(code_obj, theme_cfg, usable_width))
+                    sec_flowables.append(Spacer(1, 8))
 
             def _emit_citations() -> None:
                 citations = sec.get("citations")
@@ -866,7 +925,7 @@ def make_pdf(
                         textColor=sub_col,
                         spaceAfter=2,
                     )
-                    story.append(Spacer(1, 4))
+                    sec_flowables.append(Spacer(1, 4))
                     for c_idx, cit in enumerate(citations, start=1):
                         if isinstance(cit, dict):
                             cid = cit.get("id", c_idx)
@@ -876,8 +935,8 @@ def make_pdf(
                         else:
                             line = f"[{c_idx}] {html.escape(str(cit))}"
                         c_font = _pick_font(line, body_font, dev_font, dev_registered)
-                        story.append(Paragraph(line, ParagraphStyle("CitItem", parent=cit_style, fontName=c_font)))
-                    story.append(Spacer(1, 4))
+                        sec_flowables.append(Paragraph(line, ParagraphStyle("CitItem", parent=cit_style, fontName=c_font)))
+                    sec_flowables.append(Spacer(1, 4))
 
             # Render elements in layout-specific order
             if layout == "metrics_hero":
@@ -930,6 +989,19 @@ def make_pdf(
                 _emit_chart()
 
             _emit_citations()
+
+            # Keep heading + horizontal rule + lead content block together to prevent orphaned headings
+            if heading and len(sec_flowables) >= 3:
+                head_group = sec_flowables[:3]
+                tail_group = sec_flowables[3:]
+                # If the next flowable right after HR is Spacer, include the following block too
+                if len(sec_flowables) >= 4 and isinstance(sec_flowables[2], Spacer):
+                    head_group = sec_flowables[:4]
+                    tail_group = sec_flowables[4:]
+                story.append(KeepTogether(head_group))
+                story.extend(tail_group)
+            else:
+                story.extend(sec_flowables)
 
             if sec.get("page_break_after") and idx < len(planned_sections) - 1:
                 story.append(PageBreak())

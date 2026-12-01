@@ -222,8 +222,24 @@ async def handle_text_stream(
     queue: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
 
+    def _on_tool_progress(t_name: str, t_args: Dict[str, Any], is_done: bool) -> None:
+        try:
+            from tools.registry import describe_tool_action
+            desc = describe_tool_action(t_name, t_args, completed=is_done)
+            loop.call_soon_threadsafe(
+                queue.put_nowait,
+                ("tool_step", {"tool": t_name, "task": desc, "completed": is_done}),
+            )
+        except Exception:
+            pass
+
     def sync_worker() -> None:
         try:
+            try:
+                from tools.registry import set_tool_progress_listener
+                set_tool_progress_listener(_on_tool_progress)
+            except Exception:
+                pass
             try:
                 stream_iter = brain.chat_stream(
                     cleaned, mode=mode, cancel_event=active_cancel, attachments=attachments
@@ -244,6 +260,12 @@ async def handle_text_stream(
                 loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
         except Exception as exc:
             loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+        finally:
+            try:
+                from tools.registry import set_tool_progress_listener
+                set_tool_progress_listener(None)
+            except Exception:
+                pass
 
     fut = asyncio.create_task(asyncio.to_thread(sync_worker))
 
@@ -255,6 +277,8 @@ async def handle_text_stream(
             if event_type == "chunk":
                 accumulated_chunks.append(payload)
                 yield {"type": "chunk", "text": payload}
+            elif event_type == "tool_step":
+                yield {"type": "tool_step", **payload}
             elif event_type == "done":
                 break
             elif event_type == "interrupted":

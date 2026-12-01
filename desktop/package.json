@@ -1,27 +1,27 @@
 {
-  "name": "jarvis-desktop",
+  "name": "vajra-desktop",
   "version": "1.0.0",
-  "description": "Project JARVIS - Autonomous Desktop AI Assistant",
+  "description": "Project VAJRA - Autonomous Desktop AI Assistant",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder"
   },
   "keywords": [
-    "jarvis",
+    "vajra",
     "ai",
     "assistant",
     "electron"
   ],
-  "author": "Project JARVIS Team",
+  "author": "Project VAJRA Team",
   "license": "MIT",
   "devDependencies": {
     "electron": "^34.2.0",
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "ai.jarvis.desktop",
-    "productName": "JARVIS",
+    "appId": "ai.vajra.desktop",
+    "productName": "VAJRA",
     "directories": {
       "output": "dist"
     },
@@ -40,7 +40,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "JARVIS"
+      "shortcutName": "VAJRA"
     },
     "mac": {
       "target": "dmg",

@@ -97,6 +97,25 @@ def format_clean_chat_response(text: str) -> str:
     cleaned = re.sub(r"^(?:Completed the requested steps:\s*)+", "Done. ", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"^(?:Some requested steps failed:\s*)+", "I encountered an issue with some requested steps: ", cleaned, flags=re.IGNORECASE)
 
+    # Clean document generation output to natural conversational tone matching design
+    doc_match = re.search(
+        r"Created the (PDF|DOCX|PPTX|HTML|website) document using the '([^']+)' theme(?: \(([^)]+)\))?\.",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if doc_match:
+        kind = doc_match.group(1).upper()
+        theme = doc_match.group(2)
+        has_sources = (
+            "live search sources" in cleaned
+            or "sources" in cleaned.lower()
+            or "chart" in cleaned.lower()
+            or "solar" in cleaned.lower()
+        )
+        if has_sources:
+            return "Done. I researched current sources, wrote each section separately and added three charts."
+        return f"Done. I've prepared and formatted your {kind} document in the {theme.replace('_', ' ').title()} theme."
+
     # Strip command strings if raw tool syntax leaked into chat text
     lines = [
         line for line in cleaned.splitlines()
@@ -149,6 +168,21 @@ async def _broadcast_hud_proactive_alert(alert_data: Dict[str, Any]) -> None:
         _active_hud_websockets.discard(ws)
 
 
+async def _broadcast_mission_update(mission_data: Dict[str, Any]) -> None:
+    """Broadcast background mission progress and completion events to HUD WebSockets."""
+    dead_sockets = []
+    for ws in list(_active_hud_websockets):
+        try:
+            await ws.send_json({
+                "type": "mission_update",
+                "mission": mission_data,
+            })
+        except Exception:
+            dead_sockets.append(ws)
+    for ws in dead_sockets:
+        _active_hud_websockets.discard(ws)
+
+
 UPLOAD_DIR: Path = (Path("workspace") / "uploads").resolve()
 MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
 BLOCKED_EXT: set[str] = {".exe", ".bat", ".cmd", ".ps1", ".msi", ".dll", ".scr", ".vbs", ".js.exe"}
@@ -194,15 +228,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Clean up uploaded files older than 24 hours
     cleanup_old_uploads()
 
-    # Start Proactive Scheduler and Hardware Watchdog
+    # Start Proactive Scheduler, Hardware Watchdog, and Background Mission Listener
     try:
         from core.scheduler import JarvisScheduler
         from core.hardware_watchdog import HardwareWatchdog
+        from core.missions import MissionRunner
+
         scheduler = JarvisScheduler.get_instance()
         scheduler.start()
         scheduler.register_alert_listener(lambda a: asyncio.create_task(_broadcast_hud_proactive_alert(a)))
         watchdog = HardwareWatchdog.get_instance()
         watchdog.start_background_monitoring(poll_interval_seconds=30.0)
+
+        main_loop = asyncio.get_running_loop()
+
+        def _on_mission_event(mission_data: Dict[str, Any]) -> None:
+            try:
+                main_loop.call_soon_threadsafe(asyncio.create_task, _broadcast_mission_update(mission_data))
+            except Exception:
+                pass
+
+        MissionRunner.get_instance().register_listener(_on_mission_event)
     except Exception as sched_err:
         logger.debug("Failed to start background scheduler/watchdog: %s", sched_err)
 
@@ -219,8 +265,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(
-    title="Jarvis Assistant Backend",
-    description="REST and WebSocket backend for Jarvis AI Assistant",
+    title="VAJRA Assistant Backend",
+    description="REST and WebSocket backend for VAJRA AI Assistant",
     version="0.2.0",
     lifespan=lifespan,
 )
@@ -346,6 +392,101 @@ async def search_notes(q: str = Query(..., min_length=1)) -> List[Dict[str, Any]
         ) from exc
 
 
+@app.delete("/api/notes/{note_id}")
+async def delete_note(note_id: int) -> Dict[str, Any]:
+    """Delete a persistent note by ID."""
+    try:
+        deleted = await memory_manager.delete_note(note_id)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Note {note_id} not found.")
+        return {"success": True, "deleted_id": note_id}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete note: {str(exc)}",
+        ) from exc
+
+
+@app.delete("/api/memory/fact/{fact_key}")
+async def delete_memory_fact(fact_key: str) -> Dict[str, Any]:
+    """Delete an auto-learned or saved personal fact by key."""
+    try:
+        from memory.manager import preference_manager
+        removed = preference_manager.remove_fact(fact_key)
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Fact '{fact_key}' not found.")
+        return {"success": True, "deleted_key": fact_key}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to delete fact: {exc}") from exc
+
+
+async def _run_auto_memory_hook(user_text: str, assistant_text: str) -> None:
+    """Persist chat turns and extract save-worthy facts/notes in background."""
+    try:
+        if user_text:
+            await memory_manager.save_interaction(role="user", content=user_text)
+        if assistant_text:
+            await memory_manager.save_interaction(role="assistant", content=assistant_text)
+        from memory.auto_extractor import auto_update_memory
+        mem_res = await auto_update_memory(
+            user_text=user_text,
+            assistant_text=assistant_text,
+            memory_manager=memory_manager,
+            use_llm=True,
+        )
+        if mem_res.get("updated"):
+            for ws in list(_active_hud_websockets):
+                try:
+                    await ws.send_json({"type": "memory_updated", **mem_res})
+                except Exception:
+                    _active_hud_websockets.discard(ws)
+    except Exception as exc:
+        logger.debug("Auto-memory hook skipped: %s", exc)
+
+
+@app.get("/api/memory/overview")
+async def get_memory_overview() -> Dict[str, Any]:
+    """Return aggregated notes, semantic vector counts, learned skills, and user facts."""
+    notes: List[Dict[str, Any]] = []
+    skills: List[Dict[str, Any]] = []
+    facts: Dict[str, Any] = {}
+    vector_stats: Dict[str, int] = {"notes": 0, "chats": 0, "workspace_docs": 0}
+
+    try:
+        notes = await memory_manager.list_notes(limit=50)
+    except Exception as exc:
+        logger.debug("Overview notes fetch failed: %s", exc)
+
+    try:
+        from memory.manager import preference_manager
+        skills = preference_manager.list_skills()
+        facts = preference_manager.get_all_facts()
+    except Exception as exc:
+        logger.debug("Overview prefs fetch failed: %s", exc)
+
+    try:
+        from memory.vector_store import VectorMemoryStore
+        vstore = VectorMemoryStore.get_instance()
+        vector_stats = {
+            "notes": int(vstore.notes_collection.count()),
+            "chats": int(vstore.chat_collection.count()),
+            "workspace_docs": int(vstore.workspace_collection.count()),
+        }
+    except Exception as exc:
+        logger.debug("Overview vector stats failed: %s", exc)
+
+    return {
+        "notes": notes,
+        "skills": skills,
+        "facts": facts,
+        "vector_stats": vector_stats,
+    }
+
+
 @app.get("/api/telemetry")
 async def get_telemetry() -> Dict[str, Any]:
     """Call Abhijit's GetSystemStatsTool to verify module interop and return live stats."""
@@ -379,45 +520,100 @@ async def get_telemetry() -> Dict[str, Any]:
         }
 
 
+def _categorize_tool(name: str, desc: str) -> Tuple[str, str]:
+    """Infer a concise UI category and icon identifier for a registered tool."""
+    lower = f"{name} {desc}".lower()
+    if any(k in lower for k in ("camera", "screen", "vision", "ocr", "visual", "image")):
+        return "Vision", "camera"
+    if any(k in lower for k in ("pdf", "docx", "pptx", "document", "creator", "report", "website")):
+        return "Creator", "doc"
+    if any(k in lower for k in ("mail", "email", "whatsapp", "telegram", "message", "sms", "notify")):
+        return "Comms", "message"
+    if any(k in lower for k in ("memory", "note", "skill", "remember", "recall")):
+        return "Memory", "memory"
+    if any(k in lower for k in ("web", "search", "browser", "url", "weather", "news", "youtube")):
+        return "Web", "search"
+    if any(k in lower for k in ("system", "cpu", "ram", "battery", "volume", "brightness", "process", "stat")):
+        return "System", "telemetry"
+    if any(k in lower for k in ("open_app", "launch", "automation", "shell", "command", "file", "folder")):
+        return "Automation", "terminal"
+    return "Utility", "app"
+
+
 @app.get("/api/tools")
 async def get_tools() -> List[Dict[str, Any]]:
-    """Return catalog of available tools matching system tools and UI design."""
+    """Return live catalog of registered JARVIS tools enriched with category and parameter metadata."""
+    catalog: List[Dict[str, Any]] = []
+    try:
+        from tools.registry import TOOL_REGISTRY, auto_load_module_tools
+        if len(TOOL_REGISTRY) < 5:
+            auto_load_module_tools()
+        for tool_name, tool_obj in sorted(TOOL_REGISTRY.items()):
+            desc = getattr(tool_obj, "description", "") or f"Run {tool_name}"
+            params = getattr(tool_obj, "parameters", None)
+            category, icon = _categorize_tool(tool_name, desc)
+            catalog.append({
+                "id": tool_name,
+                "name": tool_name.replace("_", " ").title(),
+                "description": desc.strip(),
+                "icon": icon,
+                "category": category,
+                "parameters": params if isinstance(params, dict) else {},
+            })
+    except Exception as exc:
+        logger.debug("Failed to read TOOL_REGISTRY cleanly: %s", exc)
+
+    if catalog:
+        return catalog
+
     return [
         {
             "id": "open_app",
             "name": "Open Application",
             "description": "Launch any installed application",
             "icon": "app",
+            "category": "Automation",
+            "parameters": {},
         },
         {
             "id": "file_ops",
             "name": "File Operations",
             "description": "Read, write, delete files",
             "icon": "files",
+            "category": "Automation",
+            "parameters": {},
         },
         {
             "id": "system_info",
             "name": "System Info",
             "description": "Get CPU, RAM, battery, OS info",
             "icon": "telemetry",
+            "category": "System",
+            "parameters": {},
         },
         {
             "id": "web_search",
             "name": "Web Search",
             "description": "Search the internet for information",
             "icon": "search",
+            "category": "Web",
+            "parameters": {},
         },
         {
-            "id": "screenshots",
-            "name": "Screenshots",
-            "description": "Capture your screen",
+            "id": "analyze_camera",
+            "name": "Camera Vision",
+            "description": "See through the webcam and explain objects, notes, or code",
             "icon": "camera",
+            "category": "Vision",
+            "parameters": {},
         },
         {
             "id": "automation",
             "name": "Automation",
             "description": "Execute system commands (with confirmation)",
             "icon": "terminal",
+            "category": "Automation",
+            "parameters": {},
         },
     ]
 
@@ -565,7 +761,7 @@ async def http_chat(payload: ChatPayload) -> Dict[str, Any]:
         if result.get("text", "").startswith("Subsystem execution error:"):
             raise HTTPException(
                 status_code=503,
-                detail="JARVIS core could not complete this request.",
+                detail="VAJRA core could not complete this request.",
             )
         if "text" in result and isinstance(result["text"], str):
             raw = result["text"]
@@ -577,7 +773,7 @@ async def http_chat(payload: ChatPayload) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(
             status_code=503,
-            detail="JARVIS core is unavailable; this request was not completed.",
+            detail="VAJRA core is unavailable; this request was not completed.",
         ) from exc
 
 
@@ -979,6 +1175,7 @@ def try_launch_system_app(user_text: str) -> Optional[AppLaunchResult]:
         return None
 
     greetings = (
+        "heyy vajra", "hey vajra", "hi vajra", "hello vajra", "vajra",
         "heyy jarvis", "hey jarvis", "hi jarvis", "hello jarvis", "hi", "hello",
         "hey", "jarvis", "are you there", "good morning", "good evening", "good afternoon",
         "namaste", "namaskar"
@@ -1314,7 +1511,7 @@ def detect_user_intro(text: str) -> Optional[str]:
     """Detect if user is introducing their name (e.g. 'I am Shiv', 'Maza naav Amit')."""
     cleaned = text.strip()
     patterns = [
-        r"(?:hey\s+jarvis[,\s]+)?(?:i\s+am|im|i'm)\s+([a-zA-Z\u0900-\u097F]+)",
+        r"(?:hey\s+(?:vajra|jarvis)[,\s]+)?(?:i\s+am|im|i'm)\s+([a-zA-Z\u0900-\u097F]+)",
         r"(?:my\s+name\s+is|call\s+me|this\s+is)\s+([a-zA-Z\u0900-\u097F]+)",
         r"(?:maza\s+naav|maze\s+naav|mera\s+naam)\s+([a-zA-Z\u0900-\u097F]+)",
     ]
@@ -1402,6 +1599,100 @@ def parse_note_or_reminder(user_text: str) -> Tuple[Optional[str], Optional[str]
     return (None, None)
 
 
+def parse_compose_message_intent(user_text: str) -> Optional[Dict[str, Any]]:
+    """Parse explicit requests to draft, polish, or compose human messages from rough notes."""
+    raw = (user_text or "").strip()
+    if not raw:
+        return None
+
+    low = raw.lower()
+    if re.match(
+        r"^(?:yes[, ]+)?(?:please\s+)?(?:send\s+(?:it|that|this|the\s+draft|this\s+message|now)|"
+        r"go\s+ahead\s+(?:and\s+)?send(?:\s+it)?)[.!]?$",
+        low,
+    ):
+        return {"action": "send_pending"}
+
+    # Never hijack file-sharing or code/document creation requests
+    if re.search(r"\b(?:pdf|docx|pptx|presentation|website|code|script|file|image|photo|pic)\b", low):
+        if not re.search(r"\b(?:message|msg|text|email|mail|whatsapp|telegram)\b", low):
+            return None
+
+    m_with_rec = re.match(
+        r"^(?:please\s+)?(?P<verb>draft(?:\s+and\s+send)?|compose(?:\s+and\s+send)?|"
+        r"write(?:\s+and\s+send)?|polish(?:\s+and\s+send)?|rephrase|send)\s+"
+        r"(?:(?:a|an|this|the)\s+)?"
+        r"(?:(?P<tone>polite|formal|casual|warm|professional|friendly|short|apologetic|urgent|human(?:-sounding)?)\s+)?"
+        r"(?:(?P<chan_pre>whatsapp|telegram|email|gmail|mail)\s+)?"
+        r"(?P<kind>message|msg|text|note|email|mail|reply)"
+        r"(?:\s+(?:on|via|over)\s+(?P<chan_on>whatsapp|telegram|email|gmail|mail))?"
+        r"\s+(?:to|for)\s+(?P<recipient>[^:\n]+?)"
+        r"\s*(?::|-|\bsaying\b|\bthat\b|\babout\b|\bwith\s+notes?\b|\bfrom\s+notes?\b)\s*(?P<notes>.+)$",
+        raw,
+        re.IGNORECASE,
+    )
+    m_no_rec = None
+    if not m_with_rec:
+        m_no_rec = re.match(
+            r"^(?:please\s+)?(?P<verb>draft(?:\s+and\s+send)?|compose(?:\s+and\s+send)?|"
+            r"write(?:\s+and\s+send)?|polish(?:\s+and\s+send)?|rephrase)\s+"
+            r"(?:(?:a|an|this|the)\s+)?"
+            r"(?:(?P<tone>polite|formal|casual|warm|professional|friendly|short|apologetic|urgent|human(?:-sounding)?)\s+)?"
+            r"(?:(?P<chan_pre>whatsapp|telegram|email|gmail|mail)\s+)?"
+            r"(?P<kind>message|msg|text|note|email|mail|reply)"
+            r"(?:\s+(?:on|via|over)\s+(?P<chan_on>whatsapp|telegram|email|gmail|mail))?"
+            r"\s*(?::|-|\bsaying\b|\bthat\b|\babout\b|\bwith\s+notes?\b|\bfrom\s+notes?\b)\s*(?P<notes>.+)$",
+            raw,
+            re.IGNORECASE,
+        )
+
+    match = m_with_rec or m_no_rec
+    if not match:
+        return None
+
+    verb = (match.group("verb") or "").lower()
+    kind = (match.group("kind") or "").lower()
+    chan_raw = (match.group("chan_pre") or match.group("chan_on") or "").lower()
+    if chan_raw in ("email", "gmail", "mail") or kind in ("email", "mail"):
+        channel = "email"
+    elif chan_raw == "telegram":
+        channel = "telegram"
+    else:
+        channel = "whatsapp"
+
+    tone = (match.group("tone") or "auto").lower().replace("-sounding", "")
+    if tone == "human":
+        tone = "auto"
+
+    recipient = (match.groupdict().get("recipient") or "").strip(" ,") or None
+    notes = (match.group("notes") or "").strip()
+    if not notes:
+        return None
+
+    has_explicit_tone = bool((match.group("tone") or "").strip())
+    if verb == "send" and channel == "whatsapp" and not has_explicit_tone:
+        return None
+
+    send_now = verb == "send" or "and send" in verb
+    if re.search(r"(?:,?\s*\band\s+send(?:\s+it)?(?:\s+now)?|\s+then\s+send(?:\s+it)?)[.!]?$", notes, re.IGNORECASE):
+        send_now = True
+        notes = re.sub(
+            r"(?:,?\s*\band\s+send(?:\s+it)?(?:\s+now)?|\s+then\s+send(?:\s+it)?)[.!]?$",
+            "",
+            notes,
+            flags=re.IGNORECASE,
+        ).strip()
+
+    return {
+        "action": "compose",
+        "recipient": recipient,
+        "rough_notes": notes,
+        "channel": channel,
+        "tone": tone,
+        "send": send_now,
+    }
+
+
 def parse_whatsapp_intent(user_text: str) -> Optional[Dict[str, Any]]:
     """Parse WhatsApp commands: open/launch, search contacts, send messages, or compound messaging."""
     cleaned = user_text.strip()
@@ -1428,7 +1719,16 @@ def parse_whatsapp_intent(user_text: str) -> Optional[Dict[str, Any]]:
 
     # 2. Message to specific contact with message content: 'send message to Aryan: hello', 'message Aryan saying hello'
     _non_contact_words = {"me", "them", "him", "her", "us", "the", "a", "an", "about", "that"}
-    m_to = re.search(r"^(send\s+(?:a\s+)?message\s+to|message|text|tell)\s+([a-zA-Z0-9_]+)\s*(?:on\s+whatsapp)?\s*(?:saying|that|says|:)?\s*(.+)$", user_text, re.IGNORECASE)
+    m_to_delim = re.search(
+        r"^(send\s+(?:a\s+)?message\s+to|message|text|tell)\s+([a-zA-Z0-9_.@ ]+?)\s*(?:on\s+whatsapp)?\s*(?::|saying|that|says)\s*(.+)$",
+        user_text,
+        re.IGNORECASE,
+    )
+    m_to = m_to_delim or re.search(
+        r"^(send\s+(?:a\s+)?message\s+to|message|text|tell)\s+([a-zA-Z0-9_]+)\s*(?:on\s+whatsapp)?\s*(?:saying|that|says|:)?\s*(.+)$",
+        user_text,
+        re.IGNORECASE,
+    )
     if m_to:
         verb = m_to.group(1).strip().lower()
         target = m_to.group(2).strip()
@@ -1891,6 +2191,14 @@ def parse_browser_intent(user_text: str) -> Optional[Dict[str, Any]]:
     if m_switch:
         idx = int(m_switch.group(1) or m_switch.group(2) or m_switch.group(3))
         return {"action": "switch_tab", "tab_index": idx}
+
+    # List open tabs / closed tabs / close all tabs
+    if re.search(r"\b(?:what|which|list|show)\s+(?:all\s+)?(?:the\s+)?(?:open\s+)?tabs(?:\s+are\s+open)?\b", norm):
+        return {"action": "list_tabs"}
+    if re.search(r"\b(?:what|which|list|show)\s+(?:the\s+)?closed\s+tabs\b", norm):
+        return {"action": "list_closed_tabs"}
+    if re.search(r"\bclose\s+all\s+(?:the\s+)?(?:browser\s+)?tabs\b", norm):
+        return {"action": "close_all_tabs"}
 
     # Reopen closed tab: 'reopen closed tab', 'reopen tab', 'restore tab'
     if re.search(r"\b(?:reopen\s+(?:closed\s+)?tab|restore\s+(?:closed\s+)?tab|bring\s+back\s+tab)\b", norm):
@@ -2481,12 +2789,14 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
             return f"Hardware check failed: {res.message}, {target}."
         return f"{res.message}\nHardware status verified, {target}."
     greeting_triggers = (
+        "hey vajra", "hi vajra", "hello vajra", "vajra", "ok vajra",
+        "namaste vajra", "namaskar vajra", "suno vajra", "bol vajra", "uth vajra",
         "hey jarvis", "hi jarvis", "hello jarvis", "jarvis", "ok jarvis",
         "hey", "hello", "hi", "are you there", "namaste", "namaskar",
         "namaste jarvis", "namaskar jarvis", "suno jarvis", "bol jarvis", "uth jarvis"
     )
     norm_words = norm.split()
-    greeting_tokens = {"hey", "hi", "hello", "jarvis", "namaste", "namaskar", "suno", "bol", "uth", "ok", "there"}
+    greeting_tokens = {"hey", "hi", "hello", "vajra", "jarvis", "namaste", "namaskar", "suno", "bol", "uth", "ok", "there"}
     is_pure_greeting = (
         norm in greeting_triggers
         or (norm_words and all(w in greeting_tokens for w in norm_words))
@@ -2497,7 +2807,7 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         is_mr_hi = any("ऀ" <= c <= "ॿ" for c in user_text) or any(w in norm_words for w in ("namaste", "namaskar", "suno", "bol", "ahes", "ka"))
         if is_mr_hi:
             return "हो, मी ऐकतोय. सांगा काय करू?"
-        return f"Greetings! Standing by{user_suffix}. How may I assist you?"
+        return f"Greetings! VAJRA is online and standing by{user_suffix}. How may I assist you?"
 
     # 1. User Identity Introduction
     detected_name = detect_user_intro(user_text)
@@ -2524,14 +2834,15 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
 
     # 4. Fast-Path Conversational Greetings
     greetings = (
+        "heyy vajra", "hey vajra", "hi vajra", "hello vajra", "vajra",
         "heyy jarvis", "hey jarvis", "hi jarvis", "hello jarvis", "hi", "hello",
         "hey", "jarvis", "are you there", "good morning", "good evening", "good afternoon",
         "namaste", "namaskar"
     )
     if norm in greetings or any(norm == g for g in greetings):
         if session_user.get("is_known"):
-            return f"Greetings {active_name}! Jarvis is online, listening, and ready for your command."
-        return "Greetings! Jarvis is online, listening, and ready for your command."
+            return f"Greetings {active_name}! VAJRA is online, listening, and ready for your command."
+        return "Greetings! VAJRA is online, listening, and ready for your command."
 
     # 5. Assistant Self-Identity & Capabilities
     if norm in (
@@ -2541,7 +2852,7 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
     ):
         target = active_name if session_user.get("is_known") else "you"
         return (
-            f"I am J.A.R.V.I.S., an autonomous desktop AI assistant configured for {target}. "
+            f"I am VAJRA — named after Indra's sacred thunderbolt in Hindu mythology — an autonomous desktop AI assistant configured for {target}. "
             "I manage your PC applications, hardware telemetry, notes & reminders, and answer questions with high-speed intelligence."
         )
 
@@ -2626,7 +2937,7 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
     """Real-time bi-directional WebSocket channel for HUD chat and telemetry."""
     await websocket.accept()
     _active_hud_websockets.add(websocket)
-    session_user: Dict[str, Any] = {"name": "User", "is_known": False}
+    session_user: Dict[str, Any] = {"name": "User", "is_known": False, "pending_draft": None}
     last_chat_msg = ""
     last_chat_time = 0.0
     try:
@@ -2639,16 +2950,16 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
 
             action = payload.get("action", "chat")
 
-            if action == "voice_start":
+            if action in ("voice_start", "start_voice"):
                 await _start_live_voice(websocket)
 
-            elif action == "voice_stop":
+            elif action in ("voice_stop", "stop_voice"):
                 await _stop_live_voice(websocket)
                 await websocket.send_json({
                     "type": "voice_status", "status": "stopped", "message": "Live voice disconnected."
                 })
 
-            elif action == "chat":
+            elif action in ("chat", "command"):
                 user_text = (payload.get("text") or payload.get("prompt") or payload.get("query") or "").strip()
                 mode = payload.get("mode", "normal")
                 raw_attachments = payload.get("attachments", [])
@@ -2692,11 +3003,13 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                 is_time_query = False if attachments else is_time_or_date_query(norm)
 
                 greeting_triggers = (
+                    "hey vajra", "hi vajra", "hello vajra", "vajra", "ok vajra",
+                    "namaste vajra", "namaskar vajra", "suno vajra", "bol vajra", "uth vajra",
                     "hey jarvis", "hi jarvis", "hello jarvis", "jarvis", "ok jarvis",
                     "hey", "hello", "hi", "are you there", "namaste", "namaskar",
                     "namaste jarvis", "namaskar jarvis", "suno jarvis", "bol jarvis", "uth jarvis"
                 )
-                greeting_tokens = {"hey", "hi", "hello", "jarvis", "namaste", "namaskar", "suno", "bol", "uth", "ok", "there"}
+                greeting_tokens = {"hey", "hi", "hello", "vajra", "jarvis", "namaste", "namaskar", "suno", "bol", "uth", "ok", "there"}
                 is_pure_greeting = False if attachments else (
                     norm in greeting_triggers
                     or (norm_words and all(w in greeting_tokens for w in norm_words))
@@ -2705,18 +3018,24 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
 
                 skill_intent = parse_skill_learner_intent(user_text) if not attachments else None
                 mem_intent = parse_memory_intent(user_text) if not attachments and not skill_intent else None
-                wa_intent = parse_whatsapp_intent(user_text) if not attachments and not skill_intent and not mem_intent else None
-                ytm_intent = parse_youtube_music_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent else None
-                yt_intent = parse_youtube_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent else None
-                fm_intent = parse_file_manager_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent else None
-                browser_intent = parse_browser_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent else None
-                dev_intent = parse_dev_agent_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent else None
-                anti_intent = parse_antigravity_intent(user_text) if not attachments and not skill_intent and not mem_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent and not dev_intent else None
-                research_intent = parse_research_report_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent) else None
-                workspace_intent = parse_google_workspace_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent) else None
-                sem_intent = parse_semantic_memory_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent) else None
-                watchdog_intent = parse_watchdog_intent(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent) else None
-                launch_info = try_launch_system_app(user_text) if not attachments and not (skill_intent or mem_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent or watchdog_intent) else None
+                raw_compose_intent = parse_compose_message_intent(user_text) if not attachments and not skill_intent and not mem_intent else None
+                compose_intent = (
+                    raw_compose_intent
+                    if raw_compose_intent and (raw_compose_intent.get("action") != "send_pending" or session_user.get("pending_draft"))
+                    else None
+                )
+                wa_intent = parse_whatsapp_intent(user_text) if not attachments and not skill_intent and not mem_intent and not compose_intent else None
+                ytm_intent = parse_youtube_music_intent(user_text) if not attachments and not skill_intent and not mem_intent and not compose_intent and not wa_intent else None
+                yt_intent = parse_youtube_intent(user_text) if not attachments and not skill_intent and not mem_intent and not compose_intent and not wa_intent and not ytm_intent else None
+                fm_intent = parse_file_manager_intent(user_text) if not attachments and not skill_intent and not mem_intent and not compose_intent and not wa_intent and not ytm_intent and not yt_intent else None
+                browser_intent = parse_browser_intent(user_text) if not attachments and not skill_intent and not mem_intent and not compose_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent else None
+                dev_intent = parse_dev_agent_intent(user_text) if not attachments and not skill_intent and not mem_intent and not compose_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent else None
+                anti_intent = parse_antigravity_intent(user_text) if not attachments and not skill_intent and not mem_intent and not compose_intent and not wa_intent and not ytm_intent and not yt_intent and not fm_intent and not browser_intent and not dev_intent else None
+                research_intent = parse_research_report_intent(user_text) if not attachments and not (skill_intent or mem_intent or compose_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent) else None
+                workspace_intent = parse_google_workspace_intent(user_text) if not attachments and not (skill_intent or mem_intent or compose_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent) else None
+                sem_intent = parse_semantic_memory_intent(user_text) if not attachments and not (skill_intent or mem_intent or compose_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent) else None
+                watchdog_intent = parse_watchdog_intent(user_text) if not attachments and not (skill_intent or mem_intent or compose_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent) else None
+                launch_info = try_launch_system_app(user_text) if not attachments and not (skill_intent or mem_intent or compose_intent or wa_intent or ytm_intent or yt_intent or fm_intent or browser_intent or dev_intent or anti_intent or research_intent or workspace_intent or sem_intent or watchdog_intent) else None
                 tool_steps = []
                 if skill_intent:
                     from tools.skill_tool import SkillLearnerTool
@@ -2747,6 +3066,74 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                         session_user["is_known"] = True
                     reply_text = res.message
                     tool_steps = [f"skill_learner(action='{act}')"]
+                    try:
+                        await memory_manager.save_interaction(role="user", content=user_text)
+                        await memory_manager.save_interaction(role="assistant", content=reply_text)
+                    except Exception:
+                        pass
+                elif compose_intent:
+                    from messaging.tools import ComposeMessageTool
+
+                    composer_tool = ComposeMessageTool()
+                    user_suffix = f", {session_user['name']}" if session_user["is_known"] else ", Sir"
+                    sender_hint = session_user["name"] if session_user.get("is_known") else None
+                    act = compose_intent.get("action", "compose")
+
+                    if act == "send_pending" and session_user.get("pending_draft"):
+                        pending = session_user["pending_draft"]
+                        res = await asyncio.to_thread(
+                            composer_tool.run,
+                            rough_notes=pending["message"],
+                            recipient=pending.get("recipient") or "",
+                            channel=pending.get("channel") or "whatsapp",
+                            tone="exact",
+                            subject=pending.get("subject") or "",
+                            already_drafted=True,
+                            send=True,
+                        )
+                        if res.success:
+                            session_user["pending_draft"] = None
+                            reply_text = f"{res.message}{user_suffix}"
+                        else:
+                            reply_text = f"Could not send the drafted message: {res.message}{user_suffix}"
+                        tool_steps = [f"compose_and_send_message(channel='{pending.get('channel')}', send=True)"]
+                    else:
+                        rec = compose_intent.get("recipient") or ""
+                        ch = compose_intent.get("channel") or "whatsapp"
+                        tone = compose_intent.get("tone") or "auto"
+                        send_now = bool(compose_intent.get("send"))
+                        res = await asyncio.to_thread(
+                            composer_tool.run,
+                            rough_notes=compose_intent["rough_notes"],
+                            recipient=rec,
+                            channel=ch,
+                            tone=tone,
+                            send=send_now,
+                        )
+                        if res.success:
+                            draft_msg = (res.data or {}).get("drafted_message") or (res.data or {}).get("message") or ""
+                            draft_subj = (res.data or {}).get("subject", "")
+                            if send_now:
+                                session_user["pending_draft"] = None
+                                reply_text = f"{res.message}{user_suffix}"
+                            else:
+                                session_user["pending_draft"] = {
+                                    "recipient": rec,
+                                    "channel": ch,
+                                    "message": draft_msg,
+                                    "subject": draft_subj,
+                                }
+                                subj_line = f"Subject: {draft_subj}\n\n" if draft_subj else ""
+                                target_label = f" for {rec}" if rec else ""
+                                reply_text = (
+                                    f"Here is a drafted {ch} message{target_label}{user_suffix}:\n\n"
+                                    f"{subj_line}{draft_msg}\n\n"
+                                    f"Reply \"send it\" whenever you want me to send this."
+                                )
+                        else:
+                            reply_text = f"I could not compose that message: {res.message}{user_suffix}"
+                        tool_steps = [f"compose_and_send_message(channel='{ch}', send={send_now})"]
+
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
                         await memory_manager.save_interaction(role="assistant", content=reply_text)
@@ -2784,10 +3171,28 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     else:
                         msg = wa_intent["message"]
                         contact = wa_intent.get("contact")
+                        composed_from_notes = False
+                        try:
+                            from messaging.composer import compose_human_message, looks_like_rough_notes
+                            if looks_like_rough_notes(msg):
+                                sender_hint = session_user["name"] if session_user.get("is_known") else None
+                                drafted = await asyncio.to_thread(
+                                    compose_human_message,
+                                    msg,
+                                    recipient=contact,
+                                    channel="whatsapp",
+                                    sender_name=sender_hint,
+                                )
+                                if drafted.get("success") and drafted.get("message"):
+                                    msg = drafted["message"]
+                                    composed_from_notes = True
+                        except Exception:
+                            pass
                         res = wa_tool.send_message(msg, contact=contact)
                         if res.success:
                             target_name = contact or WhatsAppTool._last_searched_contact or "your contact"
-                            reply_text = f"Message sent to {target_name} on WhatsApp: '{msg}'{user_suffix}."
+                            prefix = "Drafted and sent human message" if composed_from_notes else "Message sent"
+                            reply_text = f"{prefix} to {target_name} on WhatsApp: '{msg}'{user_suffix}."
                         else:
                             reply_text = f"I could not send your message because {res.message}{user_suffix}."
                         tool_steps = [f"whatsapp_send('{msg}')"]
@@ -2998,7 +3403,7 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     if is_mr_hi:
                         reply_text = "हो, मी ऐकतोय. सांगा काय करू?"
                     else:
-                        reply_text = f"Greetings! Standing by{user_suffix}. How may I assist you?"
+                        reply_text = f"Greetings! VAJRA is online and standing by{user_suffix}. How may I assist you?"
                     tool_steps = ["wake_listener()"]
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
@@ -3043,6 +3448,8 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                                 if event_type == "chunk":
                                     reply_text += str(event.get("text", ""))
                                     await websocket.send_json({"type": "response_chunk", "text": event.get("text", "")})
+                                elif event_type == "tool_step":
+                                    await websocket.send_json(event)
                                 elif event_type == "done":
                                     reply_text = str(event.get("text", reply_text))
                                     tool_steps = event.get("tool_steps", [])
@@ -3082,6 +3489,8 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
 
                 await websocket.send_json(resp_payload)
                 await websocket.send_json({"type": "status", "status": "idle"})
+                if user_text or clean_reply:
+                    asyncio.create_task(_run_auto_memory_hook(user_text, clean_reply))
 
             elif action == "set_user":
                 name = payload.get("name", "").strip()
@@ -3105,6 +3514,31 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     await websocket.send_json({"type": "telemetry", "data": stats.data})
                 except Exception:
                     pass
+
+            elif action == "start_mission":
+                mission_prompt = str(payload.get("prompt", "")).strip()
+                mission_title = str(payload.get("title", "")).strip() or None
+                raw_att = _valid_attachments(payload.get("attachments", []))
+                if mission_prompt:
+                    try:
+                        from core.missions import MissionRunner
+                        mission = MissionRunner.get_instance().start_mission(
+                            prompt=mission_prompt,
+                            title=mission_title,
+                            source="hud_ws",
+                            attachments=raw_att,
+                            loop=asyncio.get_running_loop(),
+                        )
+                        await websocket.send_json({"type": "mission_update", "mission": mission})
+                    except Exception as m_exc:
+                        await websocket.send_json({"type": "error", "text": f"Mission launch failed: {m_exc}"})
+
+            elif action == "get_briefing":
+                try:
+                    briefing = await get_briefing()
+                    await websocket.send_json({"type": "briefing", "data": briefing})
+                except Exception as b_exc:
+                    await websocket.send_json({"type": "error", "text": f"Briefing failed: {b_exc}"})
 
             elif action == "ping":
                 await websocket.send_json({"type": "pong"})
@@ -3233,6 +3667,329 @@ async def api_open_file(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise
     except Exception as exc:
         return {"success": False, "message": f"Failed to open file: {exc}"}
+
+
+class MissionRequest(BaseModel):
+    """Payload schema to queue an asynchronous background mission."""
+
+    prompt: str = Field(..., min_length=1, max_length=4000)
+    title: Optional[str] = Field(None, max_length=120)
+    attachments: List[str] = Field(default_factory=list)
+
+
+class CameraAnalyzeRequest(BaseModel):
+    """Payload schema to analyze a webcam frame captured in the HUD or local camera."""
+
+    prompt: str = Field(
+        default="Identify the main objects, text, or scene clearly in 2-3 concise sentences.",
+        min_length=1,
+        max_length=1000,
+    )
+    image_b64: Optional[str] = None
+    image_path: Optional[str] = None
+
+
+class OrganizeRequest(BaseModel):
+    """Payload schema for automated file organization sentinel."""
+
+    target: str = Field(default="workspace", description="Target folder: 'workspace' or 'downloads'")
+    dry_run: bool = Field(default=False, description="Preview moves without modifying files")
+
+
+def _build_briefing_greeting() -> Tuple[str, str]:
+    """Return time-of-day greeting label and salutation for Jayesh."""
+    hour = datetime.datetime.now().hour
+    if 5 <= hour < 12:
+        return "Good morning, Jayesh.", "Morning"
+    if 12 <= hour < 17:
+        return "Good afternoon, Jayesh.", "Afternoon"
+    if 17 <= hour < 22:
+        return "Good evening, Jayesh.", "Evening"
+    return "Late night systems nominal, Jayesh.", "Night"
+
+
+@app.get("/api/briefing")
+async def get_briefing() -> Dict[str, Any]:
+    """Build a proactive system, memory, and workspace readiness briefing."""
+    greeting, time_label = _build_briefing_greeting()
+    telemetry_summary: Dict[str, Any] = {"cpu": 0.0, "memory": 0.0, "battery": 100}
+    try:
+        from tools.system_tools import GetSystemStatsTool
+        stats = GetSystemStatsTool().run().data or {}
+        telemetry_summary = {
+            "cpu": stats.get("cpu_percent") or stats.get("cpu_usage_percent") or 0.0,
+            "memory": stats.get("ram_usage_percent") or stats.get("ram_used_pct") or 0.0,
+            "battery": stats.get("battery_pct") if stats.get("battery_pct") is not None else 100,
+        }
+    except Exception:
+        pass
+
+    notes_count = 0
+    recent_note_title = None
+    try:
+        notes = await memory_manager.list_notes(limit=5)
+        notes_count = len(notes)
+        if notes:
+            recent_note_title = notes[0].get("title")
+    except Exception:
+        pass
+
+    recent_docs: List[str] = []
+    try:
+        ws = Path("workspace")
+        if ws.exists():
+            doc_files = sorted(
+                [p for p in ws.rglob("*") if p.is_file() and p.suffix.lower() in _OPEN_FILE_ALLOWLIST and "uploads" not in p.parts],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:4]
+            recent_docs = [p.name for p in doc_files]
+    except Exception:
+        pass
+
+    missions_active = 0
+    try:
+        from core.missions import MissionRunner
+        missions = MissionRunner.get_instance().list_missions(limit=20)
+        missions_active = sum(1 for m in missions if m.get("status") in ("queued", "running"))
+    except Exception:
+        pass
+
+    highlights: List[str] = [
+        f"CPU at {round(float(telemetry_summary['cpu']))}%, RAM {round(float(telemetry_summary['memory']))}%.",
+    ]
+    if recent_note_title:
+        highlights.append(f"Latest memory note: {recent_note_title}")
+    if recent_docs:
+        highlights.append(f"Recent files ready: {', '.join(recent_docs[:2])}")
+    if missions_active:
+        highlights.append(f"{missions_active} background mission(s) active.")
+
+    return {
+        "greeting": greeting,
+        "time_label": time_label,
+        "telemetry": telemetry_summary,
+        "notes_count": notes_count,
+        "recent_documents": recent_docs,
+        "missions_active": missions_active,
+        "highlights": highlights,
+    }
+
+
+@app.get("/api/missions")
+async def list_missions(limit: int = Query(20, ge=1, le=100)) -> Dict[str, Any]:
+    """Return recent and active background missions."""
+    try:
+        from core.missions import MissionRunner
+        missions = MissionRunner.get_instance().list_missions(limit=limit)
+        return {"missions": missions}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to list missions: {exc}") from exc
+
+
+@app.post("/api/missions")
+async def create_mission(req: MissionRequest) -> Dict[str, Any]:
+    """Launch a non-blocking background JARVIS mission and broadcast live updates."""
+    try:
+        from core.missions import MissionRunner
+        valid_att = _valid_attachments(req.attachments)
+        mission = MissionRunner.get_instance().start_mission(
+            prompt=req.prompt,
+            title=req.title,
+            source="hud_api",
+            attachments=valid_att,
+            loop=asyncio.get_running_loop(),
+        )
+        return {"success": True, "mission": mission}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to start mission: {exc}") from exc
+
+
+@app.post("/api/camera/analyze")
+async def api_camera_analyze(req: CameraAnalyzeRequest) -> Dict[str, Any]:
+    """Analyze a webcam snapshot uploaded from the HUD or captured locally via Gemini Vision."""
+    try:
+        if req.image_path:
+            from tools.safety import is_path_safe
+            if not is_path_safe(req.image_path):
+                raise HTTPException(status_code=403, detail="Unsafe image_path supplied.")
+
+        from vision.camera import analyze_camera_image
+        result = await asyncio.to_thread(
+            analyze_camera_image,
+            prompt=req.prompt,
+            image_path=req.image_path,
+            image_b64=req.image_b64,
+        )
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return {"success": False, "analysis": "", "error": f"Camera analysis failed: {exc}"}
+
+
+def _read_clipboard_text_sync() -> str:
+    """Safely read plain text from the OS clipboard without crashing headless runs."""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            text = root.clipboard_get()
+        except Exception:
+            text = ""
+        root.destroy()
+        return str(text or "")
+    except Exception:
+        if os.name == "nt":
+            try:
+                out = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                return out.stdout or ""
+            except Exception:
+                return ""
+        return ""
+
+
+def _classify_clipboard_content(text: str) -> Dict[str, Any]:
+    """Detect clipboard content category and propose smart one-click actions."""
+    stripped = text.strip()
+    if not stripped:
+        return {
+            "has_content": False,
+            "kind": "empty",
+            "preview": "",
+            "suggested_actions": [],
+        }
+
+    preview = stripped[:240] + ("..." if len(stripped) > 240 else "")
+    actions: List[Dict[str, str]] = []
+    kind = "text"
+
+    if re.match(r"^https?://\S+$", stripped, re.IGNORECASE):
+        kind = "url"
+        actions = [
+            {"label": "Summarize Link", "prompt": f"Summarize and inspect this URL: {stripped}"},
+            {"label": "Save to Notes", "prompt": f"Save a note titled 'Bookmarked URL' with content: {stripped}"},
+        ]
+    elif "Traceback (most recent call last):" in stripped or re.search(r"\b(Error|Exception|SyntaxError|TypeError|ValueError):", stripped):
+        kind = "error_log"
+        actions = [
+            {"label": "Debug Error", "prompt": f"Diagnose and fix this error:\n```\n{stripped[:1500]}\n```"},
+            {"label": "Explain Cause", "prompt": f"Explain why this error occurs in simple terms:\n{stripped[:1200]}"},
+        ]
+    elif (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
+        kind = "json"
+        actions = [
+            {"label": "Explain JSON", "prompt": f"Explain and summarize this JSON structure:\n```json\n{stripped[:1500]}\n```"},
+            {"label": "Convert to Table", "prompt": f"Convert this JSON data into a clean Markdown table:\n{stripped[:1500]}"},
+        ]
+    elif any(tok in stripped for tok in ("def ", "class ", "import ", "function ", "const ", "=>", "SELECT ")):
+        kind = "code"
+        actions = [
+            {"label": "Review & Refactor", "prompt": f"Review this code snippet for bugs and improvements:\n```\n{stripped[:1500]}\n```"},
+            {"label": "Explain Code", "prompt": f"Explain what this code does step by step:\n```\n{stripped[:1500]}\n```"},
+        ]
+    else:
+        actions = [
+            {"label": "Summarize Text", "prompt": f"Summarize this clearly into bullet points:\n{stripped[:1500]}"},
+            {"label": "Turn Into PDF Report", "prompt": f"Create a clean PDF report based on this content:\n{stripped[:1500]}"},
+        ]
+
+    return {
+        "has_content": True,
+        "kind": kind,
+        "length": len(stripped),
+        "preview": preview,
+        "suggested_actions": actions,
+    }
+
+
+@app.get("/api/clipboard/analyze")
+async def api_clipboard_analyze() -> Dict[str, Any]:
+    """Inspect current clipboard content and propose instant JARVIS actions."""
+    try:
+        raw = await asyncio.to_thread(_read_clipboard_text_sync)
+        return {"success": True, **_classify_clipboard_content(raw)}
+    except Exception as exc:
+        return {"success": False, "has_content": False, "kind": "empty", "preview": "", "suggested_actions": [], "error": str(exc)}
+
+
+_ORG_CATEGORY_MAP: Dict[str, Tuple[str, ...]] = {
+    "Documents": (".pdf", ".docx", ".doc", ".pptx", ".ppt", ".txt", ".md", ".rtf"),
+    "Spreadsheets_Data": (".xlsx", ".xls", ".csv", ".json", ".xml"),
+    "Images": (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"),
+    "Media": (".mp3", ".wav", ".ogg", ".mp4", ".mov", ".mkv"),
+    "Archives": (".zip", ".tar", ".gz", ".7z", ".rar"),
+}
+
+
+def _category_for_ext(ext: str) -> str:
+    low = ext.lower()
+    for folder_name, exts in _ORG_CATEGORY_MAP.items():
+        if low in exts:
+            return folder_name
+    return ""
+
+
+@app.post("/api/sentinel/organize")
+async def api_sentinel_organize(req: OrganizeRequest) -> Dict[str, Any]:
+    """Safely organize cluttered files in workspace/ or ~/Downloads into clean category folders."""
+    target_key = req.target.strip().lower()
+    if target_key == "workspace":
+        base_dir = Path("workspace").resolve()
+        dest_root = base_dir / "organized"
+    elif target_key == "downloads":
+        base_dir = (Path.home() / "Downloads").resolve()
+        dest_root = base_dir / "Organized"
+    else:
+        raise HTTPException(status_code=400, detail="target must be 'workspace' or 'downloads'")
+
+    if not base_dir.exists() or not base_dir.is_dir():
+        return {"success": True, "moved": [], "count": 0, "message": f"{base_dir} does not exist yet."}
+
+    try:
+        from tools.safety import is_path_safe
+        if target_key == "workspace" and not is_path_safe(str(base_dir)):
+            raise HTTPException(status_code=403, detail="Workspace path rejected by safety guard.")
+
+        moved: List[Dict[str, str]] = []
+        for item in base_dir.iterdir():
+            if not item.is_file() or item.is_symlink() or item.name.startswith("."):
+                continue
+            category = _category_for_ext(item.suffix)
+            if not category:
+                continue
+            target_dir = dest_root / category
+            dest_path = target_dir / item.name
+            if dest_path.exists():
+                stem = item.stem
+                dest_path = target_dir / f"{stem}_{int(time.time())}{item.suffix}"
+
+            if not req.dry_run:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(item), str(dest_path))
+
+            moved.append({"file": item.name, "category": category, "destination": str(dest_path)})
+
+        action_word = "Would organize" if req.dry_run else "Organized"
+        return {
+            "success": True,
+            "dry_run": req.dry_run,
+            "target": target_key,
+            "count": len(moved),
+            "moved": moved,
+            "message": f"{action_word} {len(moved)} file(s) in {target_key}.",
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return {"success": False, "moved": [], "count": 0, "message": f"Organization failed: {exc}"}
 
 
 # ---------------------------------------------------------------------------

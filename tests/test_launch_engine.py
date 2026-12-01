@@ -100,7 +100,7 @@ async def test_dynamic_multi_user_neutral_by_default():
     guest_session = {"name": "User", "is_known": False}
     resp = await _generate_response("Hey Jarvis", session_user=guest_session)
     assert "Rohit" not in resp
-    assert "Greetings!" in resp or "Jarvis is online" in resp
+    assert "Greetings!" in resp or "VAJRA is online" in resp
 
     resp_who = await _generate_response("Who am I?", session_user=guest_session)
     assert "Rohit" not in resp_who

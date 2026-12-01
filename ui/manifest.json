@@ -1,7 +1,7 @@
 {
-  "name": "J.A.R.V.I.S. Autonomous AI Assistant",
-  "short_name": "JARVIS",
-  "description": "Autonomous Desktop AI Assistant with Mark LVI Neural Core",
+  "name": "VAJRA Autonomous AI Assistant",
+  "short_name": "VAJRA",
+  "description": "Indra's Thunderbolt Autonomous Desktop AI Assistant",
   "start_url": "/",
   "id": "/",
   "scope": "/",

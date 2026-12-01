@@ -1062,6 +1062,7 @@ class CreateDocumentTool(BaseTool):
                             "auto",
                             "clean_light",
                             "dark_pro",
+                            "obsidian_gold",
                             "colourful",
                             "tech_innovation",
                             "ocean_depths",
@@ -1071,6 +1072,15 @@ class CreateDocumentTool(BaseTool):
                             "modern_minimalist",
                             "sunset_boulevard",
                         ],
+                    },
+                    "pages": {
+                        "type": "integer",
+                        "description": "Optional target page or slide count (supports 1 to 250 pages, including 100-200 page long-form books/monographs).",
+                    },
+                    "depth": {
+                        "type": "string",
+                        "description": "Writing depth: 'brief', 'standard', or 'detailed'.",
+                        "enum": ["brief", "standard", "detailed"],
                     },
                     "doc_type": {
                         "type": "string",

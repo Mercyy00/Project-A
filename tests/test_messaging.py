@@ -286,7 +286,7 @@ def test_start_bot_commands_registration() -> None:
         assert mock_bot.send_message.called
         call_args = mock_bot.send_message.call_args
         sent_text = call_args[1].get("text") if "text" in call_args[1] else call_args[0][1]
-        assert "Jarvis is online" in sent_text
+        assert "VAJRA is online" in sent_text
 
 
 def test_screenshot_command_vision_paused() -> None:

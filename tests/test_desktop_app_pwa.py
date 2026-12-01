@@ -14,7 +14,7 @@ def test_manifest_endpoint():
     assert res.status_code == 200
     assert "manifest+json" in res.headers["content-type"]
     data = res.json()
-    assert data["name"] == "J.A.R.V.I.S. Autonomous AI Assistant"
+    assert data["name"] == "VAJRA Autonomous AI Assistant"
     assert data["display"] == "standalone"
 
 
@@ -23,7 +23,7 @@ def test_service_worker_endpoint():
     res = client.get("/sw.js")
     assert res.status_code == 200
     assert "javascript" in res.headers["content-type"]
-    assert "jarvis-pwa-v7" in res.text
+    assert "vajra-pwa-v8" in res.text
 
 
 def test_icon_endpoint():
@@ -55,7 +55,7 @@ def test_hud_greets_once_when_server_link_opens():
     res = client.get("/")
     assert res.status_code == 200
     assert "startupGreetingShown" in res.text
-    assert "Hello, sir. JARVIS is ready when you are." in res.text
+    assert "Hello, sir. VAJRA is ready when you are." in res.text
 
 
 def test_hud_starts_one_live_voice_session_on_app_connect():

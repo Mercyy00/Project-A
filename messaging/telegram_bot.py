@@ -362,7 +362,7 @@ def start_bot(
         if not check_owner(message):
             return
         welcome_text = (
-            "Greetings, sir. I am JARVIS, your desktop AI assistant.\n"
+            "Greetings, sir. I am VAJRA, your desktop AI assistant.\n"
             "You can talk to me directly, ask me to perform tasks, or send commands.\n\n"
             "Type /help to see available commands."
         )
@@ -374,7 +374,7 @@ def start_bot(
         if not check_owner(message):
             return
         help_text = (
-            "Available JARVIS Commands:\n"
+            "Available VAJRA Commands:\n"
             "• /start - Welcome message and orientation\n"
             "• /help - Display this command directory\n"
             "• /status - Check current system status and time\n"
@@ -389,7 +389,7 @@ def start_bot(
         if not check_owner(message):
             return
         current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        status_text = f"Jarvis is online. Current time: {current_time}"
+        status_text = f"VAJRA is online. Current time: {current_time}"
         for chunk in split_message(status_text):
             bot.send_message(message.chat.id, chunk)
 

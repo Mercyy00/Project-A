@@ -18,7 +18,7 @@ let isQuitting = false;
 // Single-instance lock
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
-  console.log('[!] Another instance of JARVIS Desktop is already running. Focusing existing window...');
+  console.log('[!] Another instance of VAJRA Desktop is already running. Focusing existing window...');
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -106,7 +106,7 @@ function spawnPythonBackend() {
     pythonProcess = null;
     if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) {
       dialog.showErrorBox(
-        'JARVIS Backend Disconnected',
+        'VAJRA Backend Disconnected',
         `The Python core service terminated unexpectedly (Code: ${code}).\nPlease restart the application.`
       );
     }
@@ -165,7 +165,7 @@ function createMainWindow() {
     height: 800,
     minWidth: 960,
     minHeight: 640,
-    title: 'JARVIS',
+    title: 'VAJRA',
     icon: fs.existsSync(appIconPath) ? appIconPath : undefined,
     frame: false,
     titleBarStyle: 'hidden',
@@ -180,19 +180,19 @@ function createMainWindow() {
   };
 
   if (process.platform === 'win32') {
-    // Windows 11 Acrylic with titleBarOverlay
+    // Windows 11 Acrylic with titleBarOverlay matching Obsidian & Gold HUD
     windowOpts.backgroundMaterial = 'acrylic';
     windowOpts.titleBarOverlay = {
       color: 'rgba(0, 0, 0, 0)',
-      symbolColor: '#8b949e',
+      symbolColor: '#e6c280',
       height: 48,
     };
-    windowOpts.backgroundColor = '#0a0c10';
+    windowOpts.backgroundColor = '#050507';
   } else if (process.platform === 'darwin') {
     windowOpts.vibrancy = 'under-window';
     windowOpts.visualEffectState = 'active';
   } else {
-    windowOpts.backgroundColor = '#0a0c10';
+    windowOpts.backgroundColor = '#050507';
   }
 
   mainWindow = new BrowserWindow(windowOpts);
@@ -238,7 +238,7 @@ function createMainWindow() {
       // Hide to system tray instead of destroying
       event.preventDefault();
       mainWindow.hide();
-      console.log('[*] JARVIS window minimized to tray. Double-click tray icon or press Ctrl+Shift+Space to summon.');
+      console.log('[*] VAJRA window minimized to tray. Double-click tray icon or press Ctrl+Shift+Space to summon.');
     }
   });
 }
@@ -262,11 +262,11 @@ function setupTray() {
     }
 
     tray = new Tray(trayIcon);
-    tray.setToolTip('Project JARVIS Autonomous Assistant');
+    tray.setToolTip('Project VAJRA Autonomous Assistant');
 
     const contextMenu = Menu.buildFromTemplate([
       {
-        label: 'Show JARVIS',
+        label: 'Show VAJRA',
         click: () => {
           if (mainWindow) {
             if (mainWindow.isMinimized()) mainWindow.restore();
@@ -276,14 +276,14 @@ function setupTray() {
         },
       },
       {
-        label: 'Hide JARVIS',
+        label: 'Hide VAJRA',
         click: () => {
           if (mainWindow) mainWindow.hide();
         },
       },
       { type: 'separator' },
       {
-        label: 'Quit JARVIS',
+        label: 'Quit VAJRA',
         click: () => {
           isQuitting = true;
           app.quit();
@@ -313,7 +313,7 @@ async function initializeBackendConnection() {
   if (!alreadyRunning) {
     spawnPythonBackend();
   } else {
-    console.log('[*] Detected running JARVIS backend on port 8000. Attaching...');
+    console.log('[*] Detected running VAJRA backend on port 8000. Attaching...');
   }
 
   const ready = await waitForBackend(30000);
@@ -331,7 +331,7 @@ async function initializeBackendConnection() {
         failed: true,
       });
       dialog.showErrorBox(
-        'JARVIS Backend Failed to Start',
+        'VAJRA Backend Failed to Start',
         `Could not establish connection to ${BACKEND_URL}/health within 30 seconds.\n` +
         'Please verify that Python 3.11+ and project dependencies are installed.'
       );

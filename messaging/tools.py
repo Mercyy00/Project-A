@@ -475,6 +475,157 @@ class ListRemindersTool(BaseTool):
         }
 
 
+class ComposeMessageTool(BaseTool):
+    """Compose a natural, human-sounding message from rough words/notes and optionally send it."""
+
+    name: str = "compose_and_send_message"
+    description: str = (
+        "Turns short rough words, shorthand keywords, or notes into a fluent, natural, human-sounding "
+        "message tailored to the recipient and channel (WhatsApp, Email, Telegram, or draft preview), "
+        "and sends it when send=True. Always prefer this over sending raw shorthand text verbatim."
+    )
+
+    def run(
+        self,
+        rough_notes: str = "",
+        recipient: Optional[str] = None,
+        channel: str = "whatsapp",
+        tone: str = "auto",
+        send: bool = True,
+        subject: Optional[str] = None,
+        **kwargs: Any,
+    ) -> ToolResult:
+        """Draft a fluent human message from rough notes and deliver or preview it."""
+        try:
+            notes = str(rough_notes or "").strip()
+            if not notes:
+                return ToolResult(success=False, data=None, message="rough_notes is required to write a message.")
+
+            if str(tone or "").strip().lower() == "exact" or kwargs.get("already_drafted"):
+                composed = {"success": True, "message": notes, "subject": subject or "", "tone": "exact"}
+            else:
+                from messaging.composer import compose_human_message
+
+                composed = compose_human_message(
+                    rough_notes=notes,
+                    recipient=recipient,
+                    channel=channel,
+                    tone=tone,
+                )
+            if not composed.get("success") or not composed.get("message"):
+                return ToolResult(success=False, data=None, message=composed.get("error", "Failed to compose message."))
+
+            draft_text = str(composed["message"]).strip()
+            draft_subject = str(subject or composed.get("subject") or "").strip()
+            chan = str(channel or "whatsapp").strip().lower()
+
+            if not send:
+                subj_line = f"Subject: {draft_subject}\n" if draft_subject else ""
+                return ToolResult(
+                    success=True,
+                    data={
+                        "message": draft_text,
+                        "drafted_message": draft_text,
+                        "subject": draft_subject,
+                        "recipient": recipient,
+                        "channel": chan,
+                        "tone": composed.get("tone"),
+                        "sent": False,
+                    },
+                    message=f"Draft ready for {recipient or chan}:\n{subj_line}{draft_text}",
+                )
+
+            if chan in ("telegram", "tg"):
+                sent_ok = bool(send_telegram(draft_text))
+                return ToolResult(
+                    success=sent_ok,
+                    data={"drafted_message": draft_text, "channel": "telegram", "sent": sent_ok},
+                    message=(
+                        f"Sent Telegram message: \"{draft_text}\""
+                        if sent_ok
+                        else "Drafted the message, but Telegram delivery failed (check bot config)."
+                    ),
+                )
+
+            if chan in ("email", "gmail"):
+                from tools.google_workspace_tool import GmailTool
+
+                g_res = GmailTool().run(
+                    action="draft_email",
+                    to=recipient,
+                    subject=draft_subject or "Quick Update",
+                    body=draft_text,
+                )
+                return ToolResult(
+                    success=bool(g_res.success),
+                    data={"drafted_message": draft_text, "subject": draft_subject, "recipient": recipient, "channel": "email", "sent": g_res.success},
+                    message=g_res.message if not g_res.success else f"Prepared Gmail draft to {recipient or 'recipient'}:\nSubject: {draft_subject}\n{draft_text}",
+                )
+
+            # Default: WhatsApp desktop/web automation
+            from tools.whatsapp_tool import WhatsAppTool
+
+            wa = WhatsAppTool()
+            wa_res = wa.send_message(draft_text, contact=recipient)
+            target_label = recipient or WhatsAppTool._last_searched_contact or "active WhatsApp chat"
+            return ToolResult(
+                success=bool(wa_res.success),
+                data={
+                    "drafted_message": draft_text,
+                    "recipient": target_label,
+                    "channel": "whatsapp",
+                    "tone": composed.get("tone"),
+                    "sent": bool(wa_res.success),
+                },
+                message=(
+                    f"Sent message to {target_label} on WhatsApp: \"{draft_text}\""
+                    if wa_res.success
+                    else f"Drafted message:\n\"{draft_text}\"\nWhatsApp send failed: {wa_res.message}"
+                ),
+            )
+        except Exception as exc:
+            logger.exception("ComposeMessageTool failed: %s", exc)
+            return ToolResult(success=False, data=None, message=f"Failed to compose message: {exc}")
+
+    def get_schema(self) -> Dict[str, Any]:
+        """Return JSON schema for Gemini tool calling."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "rough_notes": {
+                        "type": "string",
+                        "description": "Short rough words, keywords, or ideas describing what the user wants to say.",
+                    },
+                    "recipient": {
+                        "type": "string",
+                        "description": "Recipient name, email address, or group name (optional).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "enum": ["whatsapp", "telegram", "email"],
+                        "description": "Target channel ('whatsapp', 'telegram', or 'email'; default 'whatsapp').",
+                    },
+                    "tone": {
+                        "type": "string",
+                        "description": "Tone preset ('auto', 'casual', 'warm', 'polite', 'formal'). Defaults to 'auto'.",
+                    },
+                    "send": {
+                        "type": "boolean",
+                        "description": "Whether to send immediately (True) or only return the drafted preview (False).",
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "Optional email subject line when channel is 'email'.",
+                    },
+                },
+                "required": ["rough_notes"],
+            },
+        }
+
+
 # Canonical exported tools list for Abhijit's registry auto-loader (Catch-Up Plan Section 4 & 7)
 TOOLS: List[BaseTool] = [
     SendTelegramTool(),
@@ -483,6 +634,7 @@ TOOLS: List[BaseTool] = [
     SendWhatsAppFileTool(),
     SetReminderTool(),
     ListRemindersTool(),
+    ComposeMessageTool(),
 ]
 
 

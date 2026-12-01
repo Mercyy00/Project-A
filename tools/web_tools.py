@@ -102,8 +102,21 @@ class WebResearchReportTool(BaseTool):
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["pdf", "docx", "both"],
-                        "description": "Target report document format ('pdf', 'docx', or 'both'; default: 'pdf')."
+                        "enum": ["pdf", "docx", "pptx", "both"],
+                        "description": "Target report document format ('pdf', 'docx', 'pptx', or 'both'; default: 'pdf')."
+                    },
+                    "theme": {
+                        "type": "string",
+                        "description": "Visual theme style ('auto' adapts to topic/style, or 'obsidian_gold', 'dark_pro', 'tech_innovation', 'midnight_executive', 'modern_minimalist', etc.)."
+                    },
+                    "pages": {
+                        "type": "integer",
+                        "description": "Optional target page or slide count (1 to 250 pages)."
+                    },
+                    "depth": {
+                        "type": "string",
+                        "enum": ["brief", "standard", "detailed"],
+                        "description": "Report depth ('brief', 'standard', or 'detailed')."
                     },
                     "max_sources": {
                         "type": "integer",
@@ -123,6 +136,9 @@ class WebResearchReportTool(BaseTool):
         topic: str = "",
         format: str = "pdf",
         max_sources: int = 5,
+        theme: str = "auto",
+        pages: Optional[int] = None,
+        depth: str = "standard",
         auto_open: bool = True,
         **kwargs: Any
     ) -> ToolResult:
@@ -138,6 +154,9 @@ class WebResearchReportTool(BaseTool):
                 topic=str(topic).strip(),
                 format=format,
                 max_sources=max_sources,
+                theme=theme,
+                pages=pages,
+                depth=depth,
                 auto_open=auto_open
             )
             return ToolResult(

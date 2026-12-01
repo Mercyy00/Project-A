@@ -1,5 +1,5 @@
-// JARVIS Autonomous Assistant PWA Service Worker
-const CACHE_NAME = 'jarvis-pwa-v7';
+// VAJRA Autonomous Assistant PWA Service Worker
+const CACHE_NAME = 'vajra-pwa-v8';
 const PRECACHE_URLS = [
   '/',
   '/manifest.json',

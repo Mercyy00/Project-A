@@ -98,6 +98,26 @@ class MemoryManager:
         except Exception as exc:
             raise RuntimeError(f"Failed to list notes: {exc}") from exc
 
+    async def delete_note(self, note_id: int) -> bool:
+        """Delete a persistent note by ID.
+
+        Args:
+            note_id: Primary key of the note to delete.
+
+        Returns:
+            True if a row was deleted, False otherwise.
+        """
+        await self._ensure_db_initialized()
+        path = await get_db_path(self.db_path)
+        try:
+            async with aiosqlite.connect(str(path)) as db:
+                await db.execute("PRAGMA busy_timeout = 5000;")
+                cursor = await db.execute("DELETE FROM notes WHERE id = ?;", (note_id,))
+                await db.commit()
+                return cursor.rowcount > 0
+        except Exception as exc:
+            raise RuntimeError(f"Failed to delete note: {exc}") from exc
+
     async def search_notes(self, query: str) -> List[Dict[str, Any]]:
         """Search persistent notes matching query string in title or content.
 

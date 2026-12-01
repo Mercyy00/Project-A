@@ -296,8 +296,23 @@ def make_docx(
                 _set_card_borders(meta_table, border_hex)
 
             post_p = doc.add_paragraph()
-            post_p.paragraph_format.space_before = Pt(110)
+            post_p.paragraph_format.space_before = Pt(40)
             doc.add_page_break()
+
+            toc_headings = [
+                str(s.get("heading")).strip()
+                for s in sections
+                if isinstance(s, dict) and s.get("heading")
+            ]
+            if len(toc_headings) >= 6:
+                toc_h = doc.add_paragraph()
+                _format_run(toc_h.add_run(), "Table of Contents", font_name, spacing_cfg["heading_size"], prim_rgb, bold=True)
+                toc_h.paragraph_format.space_after = Pt(8)
+                for t_idx, t_h in enumerate(toc_headings, start=1):
+                    tp = doc.add_paragraph()
+                    tp.paragraph_format.space_after = Pt(3)
+                    _format_run(tp.add_run(), f"{t_idx}. {t_h}", font_name, 10.5, text_rgb)
+                doc.add_page_break()
         else:
             title_p = doc.add_paragraph()
             _format_run(title_p.add_run(), title, font_name, spacing_cfg["title_size"], prim_rgb, bold=True)
