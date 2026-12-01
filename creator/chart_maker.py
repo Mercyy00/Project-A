@@ -107,8 +107,16 @@ def generate_chart(
 
     if isinstance(data, dict):
         if "labels" in data and "values" in data:
-            labels = [str(lbl) for lbl in data["labels"]]
-            values = [float(v) for v in data["values"]]
+            raw_labels = [str(lbl) for lbl in data["labels"]]
+            raw_values: List[float] = []
+            for v in data["values"]:
+                try:
+                    raw_values.append(float(v))
+                except (ValueError, TypeError):
+                    raw_values.append(0.0)
+            min_len = min(len(raw_labels), len(raw_values))
+            labels = raw_labels[:min_len]
+            values = raw_values[:min_len]
         else:
             for k, v in data.items():
                 labels.append(str(k))
@@ -120,13 +128,22 @@ def generate_chart(
         for idx, item in enumerate(data):
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 labels.append(str(item[0]))
-                values.append(float(item[1]))
+                try:
+                    values.append(float(item[1]))
+                except (ValueError, TypeError):
+                    values.append(0.0)
             elif isinstance(item, dict) and "label" in item and "value" in item:
                 labels.append(str(item["label"]))
-                values.append(float(item["value"]))
+                try:
+                    values.append(float(item["value"]))
+                except (ValueError, TypeError):
+                    values.append(0.0)
             else:
                 labels.append(f"Item {idx + 1}")
-                values.append(float(item) if isinstance(item, (int, float)) else 0.0)
+                try:
+                    values.append(float(item) if isinstance(item, (int, float)) else 0.0)
+                except (ValueError, TypeError):
+                    values.append(0.0)
 
     if not labels or not values:
         labels = ["Metric A", "Metric B", "Metric C"]
@@ -150,6 +167,8 @@ def generate_chart(
     if not filename:
         clean_title = _sanitize_filename(title)
         filename = f"{clean_title}_{theme_cfg['name']}.png"
+    else:
+        filename = Path(str(filename)).name or f"chart_{theme_cfg['name']}.png"
     if not filename.endswith(".png"):
         filename = f"{filename}.png"
 

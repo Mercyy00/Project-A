@@ -98,7 +98,14 @@ def make_chart(
         theme_cfg = get_theme(theme)
         bg_color = theme_cfg.get("bg_color", "#FFFFFF")
         text_color = theme_cfg.get("text_color", "#1E293B")
-        palette = theme_cfg.get("chart_palette", ["#1E40AF", "#3B82F6", "#60A5FA", "#93C5FD", "#BFDBFE"])
+        default_palette = [
+            theme_cfg.get("primary_color", "#1E40AF"),
+            theme_cfg.get("secondary_color", "#3B82F6"),
+            theme_cfg.get("accent_color", "#0D9488"),
+            theme_cfg.get("cover_stripe_color", theme_cfg.get("primary_color", "#1E40AF")),
+            "#10B981",
+        ]
+        palette = theme_cfg.get("chart_palette", default_palette)
         border_col = theme_cfg.get("border_color", "#E2E8F0")
 
         # Check for Devanagari text in title or labels

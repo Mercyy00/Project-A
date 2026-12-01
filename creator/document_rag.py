@@ -638,7 +638,7 @@ def ask_document(
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-    if gemini_key:
+    if gemini_key and gemini_key != "your_gemini_api_key_here":
         try:
             from google import genai
             from google.genai import types

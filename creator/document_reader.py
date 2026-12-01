@@ -116,12 +116,14 @@ class _WebArtifactHTMLParser(HTMLParser):
         self._is_header_cell: bool = False
         self.full_text_buffer: List[str] = []
         self._ignore_tags: set[str] = {"script", "style", "noscript", "svg"}
-        self._in_ignored_tag: bool = False
+        self._ignored_depth: int = 0
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         tag_lower = tag.lower()
         if tag_lower in self._ignore_tags:
-            self._in_ignored_tag = True
+            self._ignored_depth += 1
+            return
+        if self._ignored_depth > 0:
             return
 
         attr_dict = {k.lower(): (v or "") for k, v in attrs}
@@ -152,7 +154,10 @@ class _WebArtifactHTMLParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         tag_lower = tag.lower()
         if tag_lower in self._ignore_tags:
-            self._in_ignored_tag = False
+            if self._ignored_depth > 0:
+                self._ignored_depth -= 1
+            return
+        if self._ignored_depth > 0:
             return
 
         if tag_lower == "title":
@@ -164,10 +169,12 @@ class _WebArtifactHTMLParser(HTMLParser):
                 self.full_text_buffer.append(f"\n## {h_text}\n")
             self._current_heading_level = None
         elif tag_lower == "p":
-            p_text = "".join(self._paragraph_buffer).strip()
-            if p_text:
-                self.paragraphs.append(p_text)
-                self.full_text_buffer.append(p_text)
+            if self._paragraph_buffer is not None:
+                p_text = "".join(self._paragraph_buffer).strip()
+                if p_text:
+                    self.paragraphs.append(p_text)
+                    self.full_text_buffer.append(p_text)
+            self._paragraph_buffer = None
         elif tag_lower == "li":
             self._in_li = False
             b_text = "".join(self._bullet_buffer).strip()
@@ -190,7 +197,7 @@ class _WebArtifactHTMLParser(HTMLParser):
             self._current_table = None
 
     def handle_data(self, data: str) -> None:
-        if self._in_ignored_tag:
+        if self._ignored_depth > 0:
             return
         cleaned = data.strip()
         if not cleaned:
@@ -711,7 +718,7 @@ def summarize_document(
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     gemini_model = os.getenv("GEMINI_MODEL") or os.getenv("MODEL_NAME") or "gemini-2.5-flash"
 
-    if gemini_key and gemini_key.startswith("AIza") and gemini_key != "your_gemini_api_key_here":
+    if gemini_key and len(gemini_key) >= 16 and gemini_key != "your_gemini_api_key_here":
         try:
             if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
                 raise InterruptedError("Document summarization cancelled.")

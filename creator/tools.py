@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from tools.base import BaseTool, ToolResult
+from tools.safety import is_path_safe
 from creator.chart_maker import generate_chart
 from creator.docx_maker import make_docx
 from creator.pdf_maker import make_pdf
@@ -41,17 +42,28 @@ logger = logging.getLogger(__name__)
 
 
 def _normalize_out_dir(out_dir: Optional[str]) -> str:
-    """Normalize output directory so 'desktop', 'Desktop', or '~/Desktop' maps to user desktop."""
+    """Normalize output directory shortcuts safely without substring hijacking."""
     if not out_dir or not str(out_dir).strip():
         return "workspace"
     clean = str(out_dir).strip()
-    norm_lower = clean.replace("\\", "/").lower()
-    if norm_lower == "desktop" or norm_lower.startswith("desktop/") or "desktop" in norm_lower:
+    norm_lower = clean.replace("\\", "/").strip("/").lower()
+    if ".." in Path(clean).parts:
+        return "workspace"
+    if norm_lower in ("desktop", "~/desktop"):
         return str(Path.home() / "Desktop")
-    if norm_lower == "documents" or "documents" in norm_lower:
+    if norm_lower.startswith("desktop/"):
+        sub = Path(clean).parts[1:]
+        return str(Path.home().joinpath("Desktop", *sub))
+    if norm_lower in ("documents", "~/documents"):
         return str(Path.home() / "Documents")
-    if norm_lower == "downloads" or "downloads" in norm_lower:
+    if norm_lower.startswith("documents/"):
+        sub = Path(clean).parts[1:]
+        return str(Path.home().joinpath("Documents", *sub))
+    if norm_lower in ("downloads", "~/downloads"):
         return str(Path.home() / "Downloads")
+    if norm_lower.startswith("downloads/"):
+        sub = Path(clean).parts[1:]
+        return str(Path.home().joinpath("Downloads", *sub))
     return clean
 
 
@@ -124,6 +136,21 @@ def _normalize_single_section(item: Any, default_idx: int = 1) -> Dict[str, Any]
         sec_out["metrics"] = norm_metrics
     if norm_table:
         sec_out["table"] = norm_table
+    for passthrough_key in (
+        "chart",
+        "chart_path",
+        "image_path",
+        "callout",
+        "code",
+        "citations",
+        "layout",
+        "gallery",
+        "images",
+        "image_url",
+        "image_caption",
+    ):
+        if item.get(passthrough_key) is not None:
+            sec_out[passthrough_key] = item[passthrough_key]
     if item.get("page_break_after"):
         sec_out["page_break_after"] = True
 
@@ -215,8 +242,8 @@ class CreatePdfTool(BaseTool):
             norm_sections = _normalize_sections(sections)
             clean_title = str(title or "").strip() or str(norm_sections[0].get("heading") or "JARVIS Field Report")
             effective_dir = _normalize_out_dir(out_dir or kwargs.get("output_dir"))
-            if "desktop" in clean_title.lower() and effective_dir == "workspace":
-                effective_dir = str(Path.home() / "Desktop")
+            if not is_path_safe(effective_dir):
+                return ToolResult(success=False, data=None, message=f"Security: output directory '{effective_dir}' is outside allowed sandbox paths.")
             pdf_path = make_pdf(
                 title=clean_title,
                 sections=norm_sections,
@@ -225,6 +252,10 @@ class CreatePdfTool(BaseTool):
                 subtitle=subtitle,
                 auto_open=auto_open,
                 author=kwargs.get("author"),
+                doc_type=kwargs.get("doc_type"),
+                cover_variant=kwargs.get("cover_variant"),
+                cover_page=kwargs.get("cover_page", True),
+                branding=bool(kwargs.get("branding", False)),
             )
 
             file_size = os.path.getsize(pdf_path) if os.path.exists(pdf_path) else 0
@@ -304,14 +335,41 @@ class CreatePdfTool(BaseTool):
                                         "items": {"type": "string"},
                                     },
                                 },
+                                "callout": {
+                                    "type": "object",
+                                    "description": "Highlighted callout box ({'type': 'info'|'warning'|'tip', 'title': ..., 'text': ...}).",
+                                },
+                                "code": {
+                                    "type": "object",
+                                    "description": "Formatted monospace code block ({'language': 'python', 'content': '...'}).",
+                                },
+                                "citations": {
+                                    "type": "array",
+                                    "description": "List of citation objects ({'id', 'text', 'url'}) or citation strings.",
+                                },
+                                "layout": {
+                                    "type": "string",
+                                    "description": "Optional layout pattern override ('metrics_hero', 'data_focused', 'multi_column', 'narrative', 'callout_highlight', 'code_focused', 'standard').",
+                                },
                             },
                             "required": ["heading"],
                         },
                     },
                     "theme": {
                         "type": "string",
-                        "description": "Visual style: 'clean_light', 'dark_pro', 'colourful', or 'tech_innovation'.",
-                        "enum": ["clean_light", "dark_pro", "colourful", "tech_innovation"],
+                        "description": "Visual style theme name (e.g. 'clean_light', 'dark_pro', 'tech_innovation', 'ocean_depths', 'forest_moss', 'midnight_executive', 'warm_terracotta', 'modern_minimalist', 'sunset_boulevard').",
+                    },
+                    "doc_type": {
+                        "type": "string",
+                        "description": "Optional document archetype ('research_paper', 'business_report', 'one_pager', 'letter', 'resume', 'technical_doc') controlling typography and cover style.",
+                    },
+                    "cover_variant": {
+                        "type": "string",
+                        "description": "Optional cover page style ('executive', 'academic', 'minimal', 'editorial', 'showcase').",
+                    },
+                    "branding": {
+                        "type": "boolean",
+                        "description": "Optional flag to include JARVIS branding in metadata/footers (default: False).",
                     },
                     "out_dir": {
                         "type": "string",
@@ -377,8 +435,13 @@ class CreateDocxTool(BaseTool):
                 sections=norm_sections,
                 theme=theme,
                 out_dir=effective_dir,
+                subtitle=kwargs.get("subtitle"),
                 auto_open=auto_open,
                 author=kwargs.get("author"),
+                doc_type=kwargs.get("doc_type"),
+                cover_variant=kwargs.get("cover_variant"),
+                cover_page=kwargs.get("cover_page", True),
+                branding=bool(kwargs.get("branding", False)),
             )
 
             file_size = os.path.getsize(docx_path) if os.path.exists(docx_path) else 0
@@ -527,8 +590,13 @@ class CreatePptxTool(BaseTool):
                 sections=norm_sections,
                 theme=theme,
                 out_dir=effective_dir,
+                subtitle=kwargs.get("subtitle"),
                 auto_open=auto_open,
                 author=kwargs.get("author"),
+                doc_type=kwargs.get("doc_type"),
+                cover_variant=kwargs.get("cover_variant"),
+                cover_page=kwargs.get("cover_page", True),
+                branding=bool(kwargs.get("branding", False)),
             )
 
             file_size = os.path.getsize(pptx_path) if os.path.exists(pptx_path) else 0
@@ -907,7 +975,7 @@ class CreateDocumentTool(BaseTool):
         topic: str,
         kind: str = "pdf",
         language: str = "en",
-        theme: str = "clean_light",
+        theme: str = "auto",
         out_dir: str = "workspace",
         auto_open: bool = True,
         reference_material: Any = None,
@@ -915,6 +983,9 @@ class CreateDocumentTool(BaseTool):
         pages: Optional[int] = None,
         allow_offline_template: bool = True,
         multistage: bool = False,
+        doc_type: Optional[str] = None,
+        cover_variant: Optional[str] = None,
+        branding: bool = False,
         **kwargs: Any,
     ) -> ToolResult:
         """Execute document outline generation and binary rendering."""
@@ -937,6 +1008,9 @@ class CreateDocumentTool(BaseTool):
                 pages=pages,
                 allow_offline_template=allow_offline_template,
                 multistage=multistage,
+                doc_type=doc_type,
+                cover_variant=cover_variant,
+                branding=branding,
             )
             file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
             fmt = Path(file_path).suffix.lstrip(".").lower()
@@ -983,8 +1057,33 @@ class CreateDocumentTool(BaseTool):
                     },
                     "theme": {
                         "type": "string",
-                        "description": "Visual style: 'clean_light', 'dark_pro', 'colourful', or 'tech_innovation'.",
-                        "enum": ["clean_light", "dark_pro", "colourful", "tech_innovation"],
+                        "description": "Visual style theme ('auto' for AI-designed palette, or a named preset).",
+                        "enum": [
+                            "auto",
+                            "clean_light",
+                            "dark_pro",
+                            "colourful",
+                            "tech_innovation",
+                            "ocean_depths",
+                            "forest_moss",
+                            "midnight_executive",
+                            "warm_terracotta",
+                            "modern_minimalist",
+                            "sunset_boulevard",
+                        ],
+                    },
+                    "doc_type": {
+                        "type": "string",
+                        "description": "Optional document archetype: 'research_paper', 'business_report', 'one_pager', 'letter', 'resume', 'presentation_deck', 'technical_doc'.",
+                        "enum": [
+                            "research_paper",
+                            "business_report",
+                            "one_pager",
+                            "letter",
+                            "resume",
+                            "presentation_deck",
+                            "technical_doc",
+                        ],
                     },
                     "reference_material": {
                         "type": "string",
@@ -1041,22 +1140,27 @@ class CreateWebsiteTool(BaseTool):
         **kwargs: Any,
     ) -> ToolResult:
         """Executes website / web artifact creation."""
-        clean_title = (title or "Website Artifact").strip()
+        clean_title = (title or "").strip()
         if not clean_title:
             return ToolResult(success=False, data=None, message="Title cannot be empty.")
 
         try:
+            safe_out = _normalize_out_dir(out_dir)
+            if not is_path_safe(safe_out):
+                return ToolResult(success=False, data=None, message=f"Security: output directory '{safe_out}' is outside allowed paths.")
             norm_sections = _normalize_sections(sections)
             out_file = make_website(
                 title=clean_title,
                 sections=norm_sections,
                 theme=theme,
-                out_dir=out_dir,
+                out_dir=safe_out,
                 auto_open=auto_open,
                 author=kwargs.get("author"),
                 filename=filename,
                 hero_tagline=hero_tagline,
                 language=language,
+                doc_type=kwargs.get("doc_type"),
+                branding=bool(kwargs.get("branding", False)),
             )
             file_size = os.path.getsize(out_file) if os.path.exists(out_file) else 0
 
@@ -1333,6 +1437,8 @@ class ReadDocumentTool(BaseTool):
         **kwargs: Any,
     ) -> ToolResult:
         try:
+            if not is_path_safe(file_path):
+                return ToolResult(success=False, data=None, message=f"Security: file path '{file_path}' is outside allowed sandbox paths.")
             pages_tuple = (page_range[0], page_range[1]) if page_range and len(page_range) >= 2 else None
             data = reader_read_document(file_path=file_path, max_chars=max_chars, page_range=pages_tuple)
             return ToolResult(
@@ -1344,7 +1450,7 @@ class ReadDocumentTool(BaseTool):
             logger.error("Failed to read document '%s': %s", file_path, exc, exc_info=True)
             return ToolResult(
                 success=False,
-                error=str(exc),
+                data=None,
                 message=f"Failed to read document: {exc}",
             )
 
@@ -1392,6 +1498,8 @@ class SummarizeDocumentTool(BaseTool):
         **kwargs: Any,
     ) -> ToolResult:
         try:
+            if not is_path_safe(file_path):
+                return ToolResult(success=False, data=None, message=f"Security: file path '{file_path}' is outside allowed sandbox paths.")
             data = reader_summarize_document(
                 file_path=file_path,
                 focus=focus,
@@ -1408,7 +1516,7 @@ class SummarizeDocumentTool(BaseTool):
             logger.error("Failed to summarize document '%s': %s", file_path, exc, exc_info=True)
             return ToolResult(
                 success=False,
-                error=str(exc),
+                data=None,
                 message=f"Failed to summarize document: {exc}",
             )
 
@@ -1454,6 +1562,8 @@ class InspectDocumentTool(BaseTool):
 
     def run(self, file_path: str, **kwargs: Any) -> ToolResult:
         try:
+            if not is_path_safe(file_path):
+                return ToolResult(success=False, data=None, message=f"Security: file path '{file_path}' is outside allowed sandbox paths.")
             data = reader_inspect_document(file_path=file_path)
             return ToolResult(
                 success=True,
@@ -1464,7 +1574,7 @@ class InspectDocumentTool(BaseTool):
             logger.error("Failed to inspect document '%s': %s", file_path, exc, exc_info=True)
             return ToolResult(
                 success=False,
-                error=str(exc),
+                data=None,
                 message=f"Failed to inspect document: {exc}",
             )
 
@@ -1496,6 +1606,8 @@ class ChunkDocumentTool(BaseTool):
 
     def run(self, file_path: str, chunk_size: int = 800, overlap: int = 150, **kwargs: Any) -> ToolResult:
         try:
+            if not is_path_safe(file_path):
+                return ToolResult(success=False, data=None, message=f"Security: file path '{file_path}' is outside allowed sandbox paths.")
             chunks = rag_chunk_document(file_path=file_path, chunk_size=chunk_size, overlap=overlap)
             return ToolResult(
                 success=True,
@@ -1506,7 +1618,7 @@ class ChunkDocumentTool(BaseTool):
             logger.error("Failed to chunk document '%s': %s", file_path, exc, exc_info=True)
             return ToolResult(
                 success=False,
-                error=str(exc),
+                data=None,
                 message=f"Failed to chunk document: {exc}",
             )
 
@@ -1548,6 +1660,8 @@ class SearchDocumentTool(BaseTool):
 
     def run(self, file_path: str, query: str, top_k: int = 3, **kwargs: Any) -> ToolResult:
         try:
+            if not is_path_safe(file_path):
+                return ToolResult(success=False, data=None, message=f"Security: file path '{file_path}' is outside allowed sandbox paths.")
             results = rag_search_document(file_path=file_path, query=query, top_k=top_k)
             return ToolResult(
                 success=True,
@@ -1558,7 +1672,7 @@ class SearchDocumentTool(BaseTool):
             logger.error("Failed to search document '%s': %s", file_path, exc, exc_info=True)
             return ToolResult(
                 success=False,
-                error=str(exc),
+                data=None,
                 message=f"Failed to search document: {exc}",
             )
 
@@ -1606,6 +1720,8 @@ class AskDocumentTool(BaseTool):
         **kwargs: Any,
     ) -> ToolResult:
         try:
+            if not is_path_safe(file_path):
+                return ToolResult(success=False, data=None, message=f"Security: file path '{file_path}' is outside allowed sandbox paths.")
             res = rag_ask_document(
                 file_path=file_path,
                 question=question,
@@ -1616,7 +1732,7 @@ class AskDocumentTool(BaseTool):
             if not res.get("success", True):
                 return ToolResult(
                     success=False,
-                    error=res.get("error", "Failed to answer question"),
+                    data={"error": res.get("error", "Failed to answer question")},
                     message=res.get("answer", "Document Q&A failed."),
                 )
             return ToolResult(
@@ -1628,7 +1744,7 @@ class AskDocumentTool(BaseTool):
             logger.error("Failed to answer question on document '%s': %s", file_path, exc, exc_info=True)
             return ToolResult(
                 success=False,
-                error=str(exc),
+                data=None,
                 message=f"Failed to answer question on document: {exc}",
             )
 
@@ -1675,6 +1791,8 @@ class IndexWorkspaceDocumentsTool(BaseTool):
 
     def run(self, folder_path: str = "workspace", query: Optional[str] = None, **kwargs: Any) -> ToolResult:
         try:
+            if not is_path_safe(folder_path):
+                return ToolResult(success=False, data=None, message=f"Security: folder path '{folder_path}' is outside allowed sandbox paths.")
             if query and str(query).strip():
                 matches = rag_query_workspace_knowledge(query=query, folder_path=folder_path, top_k=5)
                 return ToolResult(
@@ -1683,6 +1801,12 @@ class IndexWorkspaceDocumentsTool(BaseTool):
                     message=f"Found {len(matches)} matching passage(s) across workspace documents for query '{query}'.",
                 )
             summary = rag_index_workspace_documents(folder_path=folder_path, save_catalog=True)
+            if not summary.get("success", True):
+                return ToolResult(
+                    success=False,
+                    data=summary,
+                    message=summary.get("error", f"Failed to index '{folder_path}'."),
+                )
             return ToolResult(
                 success=True,
                 data=summary,
@@ -1692,7 +1816,7 @@ class IndexWorkspaceDocumentsTool(BaseTool):
             logger.error("Failed to index workspace documents in '%s': %s", folder_path, exc, exc_info=True)
             return ToolResult(
                 success=False,
-                error=str(exc),
+                data=None,
                 message=f"Failed to index workspace documents: {exc}",
             )
 
@@ -1713,6 +1837,7 @@ class IndexWorkspaceDocumentsTool(BaseTool):
                         "description": "Optional search query to locate relevant passages across all workspace documents.",
                     },
                 },
+                "required": [],
             },
         }
 

@@ -63,6 +63,29 @@ def register_all_fonts() -> List[str]:
                 except Exception:
                     pass
 
+        # Register font families so <b> and <i> tags in ReportLab Paragraphs resolve cleanly
+        family_specs = [
+            ("georgia", "georgia", "georgiab", "georgiai", "georgiab"),
+            ("calibri", "calibri", "calibrib", "calibri", "calibrib"),
+            ("arial", "arial", "arialbd", "arial", "arialbd"),
+            ("segoeui", "segoeui", "segoeuib", "segoeui", "segoeuib"),
+            ("verdana", "verdana", "verdanab", "verdana", "verdanab"),
+            ("trebuc", "trebuc", "trebucbd", "trebuc", "trebucbd"),
+            ("consola", "consola", "consolab", "consola", "consolab"),
+        ]
+        for fam, norm, bold, ital, bi in family_specs:
+            if norm in registered:
+                try:
+                    pdfmetrics.registerFontFamily(
+                        fam,
+                        normal=norm,
+                        bold=bold if bold in registered else norm,
+                        italic=ital if ital in registered else norm,
+                        boldItalic=bi if bi in registered else norm,
+                    )
+                except Exception:
+                    pass
+
         # Standard aliases for Devanagari backward compatibility
         if DEVANAGARI_REGULAR.exists():
             try:
@@ -74,6 +97,18 @@ def register_all_fonts() -> List[str]:
             try:
                 pdfmetrics.registerFont(TTFont("NotoSansDevanagari-Bold", str(DEVANAGARI_BOLD)))
                 registered.append("NotoSansDevanagari-Bold")
+            except Exception:
+                pass
+
+        if "NotoSansDevanagari" in registered:
+            try:
+                pdfmetrics.registerFontFamily(
+                    "NotoSansDevanagari",
+                    normal="NotoSansDevanagari",
+                    bold="NotoSansDevanagari-Bold" if "NotoSansDevanagari-Bold" in registered else "NotoSansDevanagari",
+                    italic="NotoSansDevanagari",
+                    boldItalic="NotoSansDevanagari-Bold" if "NotoSansDevanagari-Bold" in registered else "NotoSansDevanagari",
+                )
             except Exception:
                 pass
 
@@ -585,22 +620,290 @@ def hex_to_rgb(hex_code: str) -> Tuple[int, int, int]:
     )
 
 
-def get_theme(theme_name: str | None) -> Dict[str, Any]:
-    """Retrieve theme dictionary with graceful fallback to 'clean_light'.
+def _is_dark_hex(hex_code: str) -> bool:
+    """Return True if the hex color has relative luminance below 0.5."""
+    r, g, b = hex_to_rgb(hex_code)
+    return (r * 0.299 + g * 0.587 + b * 0.114) < 128
+
+
+def _blend_hex(hex_a: str, hex_b: str, weight_b: float = 0.12) -> str:
+    """Blend two hex colors cleanly."""
+    ra, ga, ba = hex_to_rgb(hex_a)
+    rb, gb, bb = hex_to_rgb(hex_b)
+    w = max(0.0, min(1.0, weight_b))
+    r = int(round(ra * (1.0 - w) + rb * w))
+    g = int(round(ga * (1.0 - w) + gb * w))
+    b = int(round(ba * (1.0 - w) + bb * w))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _valid_hex(value: Any, fallback: str) -> str:
+    """Normalize a hex color string or return fallback if invalid."""
+    if not value or not isinstance(value, str):
+        return fallback
+    cleaned = value.strip()
+    if not cleaned.startswith("#"):
+        cleaned = f"#{cleaned}"
+    if len(cleaned) == 4 and all(c in "0123456789abcdefABCDEF" for c in cleaned[1:]):
+        return "#" + "".join(c * 2 for c in cleaned[1:]).upper()
+    if len(cleaned) == 7 and all(c in "0123456789abcdefABCDEF" for c in cleaned[1:]):
+        return cleaned.upper()
+    return fallback
+
+
+TYPOGRAPHY_PRESETS: Dict[str, Dict[str, Any]] = {
+    "academic": {
+        "name": "academic",
+        "margin": 68,
+        "title_size": 26,
+        "heading_size": 16,
+        "subheading_size": 13,
+        "body_size": 11.5,
+        "bullet_size": 11,
+        "line_spacing": 18,
+        "paragraph_space": 11,
+        "font_family_name": "Georgia",
+        "pdf_body_font": "georgia",
+        "pdf_heading_font": "georgiab",
+        "web_font_import": "https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,400;0,600;1,400&family=Plus+Jakarta+Sans:wght@500;700&family=Noto+Sans+Devanagari:wght@400;600&display=swap",
+        "web_font_family": "'Newsreader', Georgia, 'Noto Sans Devanagari', serif",
+    },
+    "corporate": {
+        "name": "corporate",
+        "margin": 54,
+        "title_size": 30,
+        "heading_size": 18,
+        "subheading_size": 13.5,
+        "body_size": 11,
+        "bullet_size": 10.5,
+        "line_spacing": 16,
+        "paragraph_space": 10,
+        "font_family_name": "Calibri",
+        "pdf_body_font": "calibri",
+        "pdf_heading_font": "calibrib",
+        "web_font_import": "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap",
+        "web_font_family": "'Plus Jakarta Sans', 'Noto Sans Devanagari', -apple-system, sans-serif",
+    },
+    "compact": {
+        "name": "compact",
+        "margin": 40,
+        "title_size": 24,
+        "heading_size": 14,
+        "subheading_size": 11.5,
+        "body_size": 10,
+        "bullet_size": 9.8,
+        "line_spacing": 13.5,
+        "paragraph_space": 6,
+        "font_family_name": "Arial",
+        "pdf_body_font": "arial",
+        "pdf_heading_font": "arialbd",
+        "web_font_import": "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;600&display=swap",
+        "web_font_family": "'Inter', 'Noto Sans Devanagari', -apple-system, sans-serif",
+    },
+    "editorial": {
+        "name": "editorial",
+        "margin": 60,
+        "title_size": 26,
+        "heading_size": 17,
+        "subheading_size": 13,
+        "body_size": 11.5,
+        "bullet_size": 11,
+        "line_spacing": 17,
+        "paragraph_space": 12,
+        "font_family_name": "Georgia",
+        "pdf_body_font": "georgia",
+        "pdf_heading_font": "georgiab",
+        "web_font_import": "https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Source+Sans+3:wght@400;600&family=Noto+Sans+Devanagari:wght@400;600&display=swap",
+        "web_font_family": "'Source Sans 3', Georgia, 'Noto Sans Devanagari', serif",
+    },
+}
+
+TYPOGRAPHY_FEEL_TO_PRESET: Dict[str, str] = {
+    "modern_sans": "corporate",
+    "classic_serif": "academic",
+    "technical": "corporate",
+    "editorial": "editorial",
+    "compact": "compact",
+    "academic": "academic",
+    "corporate": "corporate",
+}
+
+
+def build_dynamic_theme(palette: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a complete, contrast-safe theme dictionary from an AI-generated palette.
 
     Args:
-        theme_name: Key or alias of the theme.
+        palette: Dict with optional keys 'name', 'bg_color', 'text_color',
+            'primary_color', 'secondary_color', 'accent_color', 'typography_feel'.
+
+    Returns:
+        Full theme configuration dictionary compatible with all makers.
+    """
+    bg = _valid_hex(palette.get("bg_color"), "#FFFFFF")
+    dark = _is_dark_hex(bg)
+    default_text = "#F8FAFC" if dark else "#1E293B"
+    text = _valid_hex(palette.get("text_color"), default_text)
+    if _is_dark_hex(text) == dark:
+        text = default_text
+
+    primary = _valid_hex(palette.get("primary_color"), "#38BDF8" if dark else "#1E40AF")
+    secondary = _valid_hex(palette.get("secondary_color"), _blend_hex(primary, bg, 0.25))
+    accent = _valid_hex(palette.get("accent_color"), "#14B8A6" if dark else "#0D9488")
+
+    card_bg = _valid_hex(
+        palette.get("card_bg"),
+        _blend_hex(bg, "#FFFFFF", 0.08) if dark else _blend_hex(bg, primary, 0.04),
+    )
+    border_col = _valid_hex(
+        palette.get("border_color"),
+        _blend_hex(bg, "#FFFFFF", 0.18) if dark else _blend_hex(bg, "#0F172A", 0.14),
+    )
+    subtitle_col = _valid_hex(
+        palette.get("subtitle_color"),
+        _blend_hex(text, bg, 0.35),
+    )
+    row_alt = _blend_hex(card_bg, primary, 0.06) if not dark else _blend_hex(bg, "#FFFFFF", 0.05)
+
+    feel = str(palette.get("typography_feel") or "modern_sans").strip().lower()
+    preset_key = TYPOGRAPHY_FEEL_TO_PRESET.get(feel, "corporate")
+    preset = TYPOGRAPHY_PRESETS[preset_key]
+
+    raw_name = str(palette.get("name") or palette.get("theme_name") or "custom").strip().lower()
+    clean_name = "".join(c if c.isalnum() or c == "_" else "_" for c in raw_name.replace(" ", "_")).strip("_") or "custom"
+
+    return {
+        "name": clean_name,
+        "description": str(palette.get("description") or "Document-tailored visual palette."),
+        "bg_color": bg,
+        "text_color": text,
+        "primary_color": primary,
+        "secondary_color": secondary,
+        "accent_color": accent,
+        "card_bg": card_bg,
+        "border_color": border_col,
+        "cover_stripe_color": primary,
+        "subtitle_color": subtitle_col,
+        "bento": {
+            "card_bg": card_bg,
+            "border_color": primary,
+            "metric_color": primary if not dark else accent,
+            "label_color": subtitle_col,
+            "title_color": text,
+        },
+        "table_header_bg": primary,
+        "table_header_text": "#0F172A" if not _is_dark_hex(primary) else "#FFFFFF",
+        "table_row_alt": row_alt,
+        "table_border": border_col,
+        "heading_font": "Helvetica-Bold",
+        "body_font": "Helvetica",
+        "devanagari_font": "NotoSansDevanagari",
+        "devanagari_bold_font": "NotoSansDevanagari-Bold",
+        "font_family_name": preset["font_family_name"],
+        "web_font_import": preset["web_font_import"],
+        "web_font_family": preset["web_font_family"],
+        "typography_feel": feel,
+        "spacing": {
+            "margin": preset["margin"],
+            "title_size": preset["title_size"],
+            "heading_size": preset["heading_size"],
+            "subheading_size": preset["subheading_size"],
+            "body_size": preset["body_size"],
+            "bullet_size": preset["bullet_size"],
+            "line_spacing": preset["line_spacing"],
+            "paragraph_space": preset["paragraph_space"],
+        },
+    }
+
+
+def get_theme(theme_name: str | Dict[str, Any] | None) -> Dict[str, Any]:
+    """Retrieve theme dictionary from name, alias, or dynamic palette dict.
+
+    Args:
+        theme_name: Key, alias, or custom palette dictionary.
 
     Returns:
         Theme configuration dictionary.
     """
+    if isinstance(theme_name, dict):
+        if "bg_color" in theme_name and "bento" in theme_name and "spacing" in theme_name:
+            return theme_name
+        return build_dynamic_theme(theme_name)
+
     if not theme_name:
         return THEMES["clean_light"]
 
-    clean_key = theme_name.strip().lower().replace(" ", "_")
+    clean_key = str(theme_name).strip().lower().replace(" ", "_")
     if clean_key in THEMES:
         return THEMES[clean_key]
     if clean_key in THEME_ALIASES:
         return THEMES[THEME_ALIASES[clean_key]]
 
     return THEMES["clean_light"]
+
+
+def resolve_theme_and_typography(
+    theme: str | Dict[str, Any] | None,
+    doc_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return a copy of the resolved theme tuned with doc-type typography & registered TTF fonts.
+
+    Ensures bundled TrueType fonts (Georgia, Calibri, Arial, Consolas, etc.) are
+    used when registered in ReportLab, while keeping Helvetica fallbacks safe.
+    """
+    base = get_theme(theme)
+    cfg = {
+        **base,
+        "bento": dict(base.get("bento", {})),
+        "spacing": dict(base.get("spacing", {})),
+    }
+
+    registered = register_all_fonts()
+
+    # Determine preset from doc_type or theme typography_feel
+    preset_name = None
+    if doc_type:
+        from creator.doc_types import get_document_type_spec
+        preset_name = get_document_type_spec(doc_type).get("typography_preset")
+    elif cfg.get("typography_feel"):
+        preset_name = TYPOGRAPHY_FEEL_TO_PRESET.get(str(cfg["typography_feel"]).lower())
+
+    if preset_name and preset_name in TYPOGRAPHY_PRESETS:
+        preset = TYPOGRAPHY_PRESETS[preset_name]
+        for k in ("margin", "title_size", "heading_size", "subheading_size", "body_size", "bullet_size", "line_spacing", "paragraph_space"):
+            cfg["spacing"][k] = preset[k]
+        cfg["font_family_name"] = preset["font_family_name"]
+        cfg["web_font_import"] = preset["web_font_import"]
+        cfg["web_font_family"] = preset["web_font_family"]
+        pdf_body = preset["pdf_body_font"]
+        pdf_head = preset["pdf_heading_font"]
+        if pdf_body in registered:
+            cfg["body_font"] = pdf_body
+        if pdf_head in registered:
+            cfg["heading_font"] = pdf_head
+    else:
+        # Map theme's font_family_name to bundled TTF if registered
+        fam_lower = str(cfg.get("font_family_name", "Arial")).strip().lower()
+        ttf_map = {
+            "georgia": ("georgia", "georgiab"),
+            "calibri": ("calibri", "calibrib"),
+            "arial": ("arial", "arialbd"),
+            "segoe ui": ("segoeui", "segoeuib"),
+            "verdana": ("verdana", "verdanab"),
+            "trebuchet ms": ("trebuc", "trebucbd"),
+        }
+        if fam_lower in ttf_map:
+            b_ttf, h_ttf = ttf_map[fam_lower]
+            if b_ttf in registered:
+                cfg["body_font"] = b_ttf
+            if h_ttf in registered:
+                cfg["heading_font"] = h_ttf
+
+    # Resolve monospace code font
+    if "JetBrainsMono-Regular" in registered:
+        cfg["code_font"] = "JetBrainsMono-Regular"
+    elif "consola" in registered:
+        cfg["code_font"] = "consola"
+    else:
+        cfg["code_font"] = "Courier"
+
+    return cfg

@@ -222,10 +222,12 @@ def synthesize_research_sections(
 
     if scraped_tables:
         t0 = scraped_tables[0]
+        table_rows = [t0["headers"]] + t0["rows"][:5]
         sections.append({
             "heading": "Extracted Data & Metrics",
             "text": "The following structured data was extracted directly from live primary sources during web research:",
-            "table_data": [t0["headers"]] + t0["rows"][:5],
+            "table": table_rows,
+            "table_data": table_rows,
         })
 
     # Section 4: Sources & Bibliography (Citations)

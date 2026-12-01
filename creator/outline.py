@@ -22,10 +22,12 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from dotenv import load_dotenv
 
+from creator.doc_types import DOCUMENT_TYPES, classify_document_type, get_document_type_spec
 from creator.docx_maker import make_docx
 from creator.pdf_maker import make_pdf
 from creator.pptx_maker import make_pptx
-from creator.themes import THEMES, THEME_ALIASES, get_theme
+from creator.quality import evaluate_document_quality, filler_score
+from creator.themes import THEMES, THEME_ALIASES, build_dynamic_theme, get_theme
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -39,16 +41,17 @@ class DocumentGenerationError(RuntimeError):
 def is_gemini_available() -> bool:
     """Check if a valid Gemini API key is configured."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    return bool(api_key and api_key != "your_gemini_api_key_here" and api_key.startswith("AIza"))
+    if not api_key or len(api_key) < 16:
+        return False
+    lowered = api_key.lower()
+    if lowered in ("your_gemini_api_key_here", "your_api_key_here", "changeme", "none", "null"):
+        return False
+    return True
 
 
 def get_document_model() -> str:
-    """Return the model to use for deep, high-fidelity document generation.
-
-    Defaults to gemini-2.5-flash for comprehensive planning and narrative depth,
-    preserving flash-lite for fast chat loops.
-    """
-    return os.getenv("DOCUMENT_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
+    """Return the model to use for deep, high-fidelity document generation."""
+    return os.getenv("DOCUMENT_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
 
 
 def select_theme_for_topic(topic: str, user_override: Optional[str] = None) -> str:
@@ -75,13 +78,14 @@ def select_theme_for_topic(topic: str, user_override: Optional[str] = None) -> s
     """
     clean_topic = (topic or "").strip().lower()
 
-    # 1. Direct user override if valid
+    # 1. Direct user override if valid ('auto' defers to semantic/AI selection)
     if user_override:
         norm_override = user_override.strip().lower().replace(" ", "_").replace("-", "_")
-        if norm_override in THEMES:
-            return norm_override
-        if norm_override in THEME_ALIASES:
-            return THEME_ALIASES[norm_override]
+        if norm_override != "auto":
+            if norm_override in THEMES:
+                return norm_override
+            if norm_override in THEME_ALIASES:
+                return THEME_ALIASES[norm_override]
 
     # 2. Check for explicit theme directives in topic string
     theme_pattern = (
@@ -226,150 +230,117 @@ def _build_fallback_outline(
 
     if language.lower() in ("hi", "hindi"):
         return {
-            "title": f"{clean_topic}: एक व्यापक अध्ययन",
+            "title": clean_topic,
+            "doc_type": "business_report",
             "sections": [
                 {
-                    "heading": "१. परिचय एवं पृष्ठभूमि",
-                    "text": f"{clean_topic} के मुख्य सिद्धांतों और बुनियादी अवधारणाओं का विस्तृत विवरण।",
+                    "heading": "१. विषय परिचय",
+                    "text": f"यह दस्तावेज़ '{clean_topic}' विषय की संक्षिप्त ऑफ़लाइन रूपरेखा प्रस्तुत करता है। लाइव एआई मॉडल उपलब्ध न होने के कारण केवल बुनियादी ढांचा तैयार किया गया है।",
                     "bullets": [
-                        "प्रारंभिक पृष्ठभूमि और आधुनिक संदर्भ।",
-                        "वर्तमान परिदृश्य में इसकी प्रासंगिकता।",
-                        "मुख्य तकनीकी स्तंभ और उद्देश्य।"
-                    ]
+                        f"मुख्य विषय: {clean_topic}",
+                        "स्थिति: ऑफ़लाइन न्यूनतम रूपरेखा (लाइव डेटा उपलब्ध होने पर पुनः उत्पन्न करें)",
+                    ],
                 },
                 {
-                    "heading": "२. मुख्य तकनीकी घटक",
-                    "text": f"{clean_topic} की कार्यप्रणाली और प्रणालीगत वास्तुकला।",
+                    "heading": "२. मुख्य बिंदु",
+                    "text": f"'{clean_topic}' के अंतर्गत विचार किए जाने वाले प्रमुख विषय-क्षेत्र नीचे दिए गए हैं।",
                     "bullets": [
-                        "आर्किटेक्चर के प्रमुख अंग और उनकी भूमिकाएं।",
-                        "डेटा प्रवाह और अंतर-घटक संचार।",
-                        "दक्षता एवं प्रदर्शन मानक।"
-                    ]
+                        "बुनियादी सिद्धांत और परिभाषाएं",
+                        "मुख्य घटक और कार्यप्रणाली",
+                        "व्यावहारिक सीमाएं और संदर्भ",
+                    ],
                 },
-                {
-                    "heading": "३. अनुप्रयोग एवं उपयोग के क्षेत्र",
-                    "text": f"{clean_topic} के व्यावहारिक और औद्योगिक अनुप्रयोग।",
-                    "bullets": [
-                        "वास्तविक दुनिया में सफल क्रियान्वयन।",
-                        "दक्षता में सुधार और समय की बचत।",
-                        "भविष्य के विस्तार की संभावनाएं।"
-                    ]
-                },
-                {
-                    "heading": "४. निष्कर्ष एवं आगामी दिशा",
-                    "text": f"{clean_topic} के समग्र प्रभाव और भविष्य की रणनीतियों का सारांश।",
-                    "bullets": [
-                        "मुख्य उपलब्धियों का संक्षिप्त सारांश।",
-                        "दीर्घकालिक लाभ और अवसर।",
-                        "आगे के अनुसंधान एवं विकास के बिंदु।"
-                    ]
-                }
-            ]
+            ],
         }
 
     if language.lower() in ("mr", "marathi"):
         return {
-            "title": f"{clean_topic}: सविस्तर प्रकल्प अहवाल",
+            "title": clean_topic,
+            "doc_type": "business_report",
             "sections": [
                 {
-                    "heading": "१. प्रस्तावना आणि पार्श्वभूमी",
-                    "text": f"{clean_topic} या विषयाचे मूलभूत पैलू आणि उद्दिष्टे स्पष्ट करणारा विभाग.",
+                    "heading": "१. विषय ओळख",
+                    "text": f"हा दस्तऐवज '{clean_topic}' या विषयाची प्राथमिक ऑफलाइन रूपरेषा देतो. थेट एआय मॉडेल उपलब्ध नसल्यामुळे केवळ मूलभूत रचना तयार केली आहे.",
                     "bullets": [
-                        "प्रकल्पाची पार्श्वभूमी आणि गरज.",
-                        "आधुनिक काळातील वाढती उपयुक्तता.",
-                        "प्रणालीचे मुख्य उद्दिष्टे."
-                    ]
+                        f"मुख्य विषय: {clean_topic}",
+                        "स्थिती: ऑफलाइन किमान रूपरेषा",
+                    ],
                 },
                 {
-                    "heading": "२. मुख्य वैशिष्ट्ये आणि कार्यपद्धती",
-                    "text": f"{clean_topic} ची तांत्रिक रचना आणि कार्यप्रणालीचा तपशील.",
+                    "heading": "२. प्रमुख मुद्दे",
+                    "text": f"'{clean_topic}' या विषयासाठी समाविष्ट करण्यायोग्य मुख्य घटक खालीलप्रमाणे आहेत.",
                     "bullets": [
-                        "तांत्रिक घटकांची रचना आणि सहकार्य.",
-                        "डेटा व्यवस्थापन आणि वेगवान प्रक्रिया.",
-                        "उच्च अचूकता आणि सुरक्षा मानक."
-                    ]
+                        "मूलभूत संकल्पना आणि व्याख्या",
+                        "मुख्य घटक आणि रचना",
+                        "व्यावहारिक संदर्भ आणि मर्यादा",
+                    ],
                 },
-                {
-                    "heading": "३. व्यावहारिक वापर आणि फायदे",
-                    "text": f"{clean_topic} मुळे दैनंदिन आणि औद्योगिक स्तरावर मिळणारे प्रमुख फायदे.",
-                    "bullets": [
-                        "कार्यक्षमतेत झालेली भरीव वाढ.",
-                        "वेळेची आणि श्रमाची प्रभावी बचत.",
-                        "वापरकर्त्यासाठी सुलभ आणि विश्वासार्ह अनुभव."
-                    ]
-                },
-                {
-                    "heading": "४. निष्कर्ष आणि भावी दिशा",
-                    "text": f"{clean_topic} चा एकूण प्रभाव आणि भविष्यातील विकासाच्या संधी.",
-                    "bullets": [
-                        "प्रकल्पाच्या यशाचा अंतिम आढावा.",
-                        "दीर्घकालीन परिणाम आणि संधी.",
-                        "पुढील सुधारणांचे नियोजन."
-                    ]
-                }
-            ]
+            ],
         }
 
-    # Default English outline
+    # Honest, minimal offline outline (zero fabricated benchmarks or generic buzzwords)
     return {
-        "title": f"{clean_topic.title()}: Strategic Analysis",
+        "title": clean_topic,
+        "doc_type": classify_document_type(clean_topic),
         "sections": [
             {
-                "heading": "1. Executive Summary",
-                "text": f"This report delivers a strategic analysis of {clean_topic}, outlining essential methodologies and target capabilities.",
+                "heading": "Overview",
+                "text": (
+                    f"This document provides a minimal offline outline for '{clean_topic}'. "
+                    "No AI generation provider was active, so domain-specific synthesis was not performed."
+                ),
                 "bullets": [
-                    f"Comprehensive architectural foundations of {clean_topic}.",
-                    "Key operational priorities and delivery milestones.",
-                    "System performance, security, and scalability metrics."
-                ]
+                    f"Subject: {clean_topic}",
+                    "Mode: Minimal offline outline (re-run with an active model for full content)",
+                ],
             },
             {
-                "heading": "2. Core Principles and Methodology",
-                "text": f"The technical architecture governing {clean_topic} emphasizes decoupled modular design and high reliability.",
+                "heading": "Suggested Coverage",
+                "text": f"Core topics to address when expanding '{clean_topic}':",
                 "bullets": [
-                    "Strict separation of concerns across functional layers.",
-                    "Standardized interface contracts ensuring zero regression.",
-                    "Optimized data flow for real-time responsiveness."
-                ]
+                    f"Background and scope of {clean_topic}",
+                    "Key mechanisms, components, or arguments",
+                    "Concrete data, examples, and open questions",
+                ],
             },
-            {
-                "heading": "3. Implementation Highlights",
-                "text": f"Practical execution demonstrates high throughput and measurable performance improvements across workflows.",
-                "bullets": [
-                    "Direct integration with production automation pipelines.",
-                    "Resilient error recovery and graceful exception handling.",
-                    "Validated output conforming to publication standards."
-                ]
-            },
-            {
-                "heading": "4. Comparative Assessment",
-                "text": f"Evaluation against industry standards confirms significant advantages in fidelity, latency, and adaptability.",
-                "bullets": [
-                    "Sub-second processing and generation cycles.",
-                    "Native cross-lingual and multilingual support.",
-                    "Zero data leakage and strict local sandboxing."
-                ]
-            },
-            {
-                "heading": "5. Strategic Recommendations",
-                "text": f"Key initiatives and forward-looking milestones for scaling {clean_topic} into operational maturity.",
-                "bullets": [
-                    "Continuous automated regression testing.",
-                    "Expansion of multimodal capabilities and reach.",
-                    "Long-term performance monitoring and optimization."
-                ]
-            }
-        ]
+        ],
     }
 
 
 DOCUMENT_PLAN_SCHEMA: Dict[str, Any] = {
     "type": "OBJECT",
-    "required": ["title", "subtitle", "theme", "target_audience", "tone", "executive_summary", "sections"],
+    "required": [
+        "title",
+        "subtitle",
+        "document_type",
+        "theme",
+        "target_audience",
+        "tone",
+        "executive_summary",
+        "sections",
+    ],
     "properties": {
         "title": {"type": "STRING"},
         "subtitle": {"type": "STRING"},
+        "document_type": {
+            "type": "STRING",
+            "enum": list(DOCUMENT_TYPES.keys()),
+        },
         "theme": {"type": "STRING"},
+        "theme_palette": {
+            "type": "OBJECT",
+            "properties": {
+                "bg_color": {"type": "STRING"},
+                "text_color": {"type": "STRING"},
+                "primary_color": {"type": "STRING"},
+                "secondary_color": {"type": "STRING"},
+                "accent_color": {"type": "STRING"},
+                "typography_feel": {
+                    "type": "STRING",
+                    "enum": ["modern_sans", "classic_serif", "technical", "editorial"],
+                },
+            },
+        },
         "target_audience": {"type": "STRING"},
         "tone": {"type": "STRING"},
         "executive_summary": {"type": "STRING"},
@@ -382,7 +353,10 @@ DOCUMENT_PLAN_SCHEMA: Dict[str, Any] = {
                     "heading": {"type": "STRING"},
                     "goal": {"type": "STRING"},
                     "key_aspects": {"type": "ARRAY", "items": {"type": "STRING"}},
-                    "suggested_visual": {"type": "STRING", "enum": ["metrics", "table", "chart", "none"]},
+                    "suggested_visual": {
+                        "type": "STRING",
+                        "enum": ["metrics", "table", "chart", "callout", "code", "none"],
+                    },
                 },
             },
         },
@@ -414,6 +388,35 @@ SECTION_DETAIL_SCHEMA: Dict[str, Any] = {
                 "items": {"type": "STRING"},
             },
         },
+        "callout": {
+            "type": "OBJECT",
+            "required": ["text"],
+            "properties": {
+                "type": {"type": "STRING", "enum": ["info", "warning", "tip", "example"]},
+                "title": {"type": "STRING"},
+                "text": {"type": "STRING"},
+            },
+        },
+        "code": {
+            "type": "OBJECT",
+            "required": ["content"],
+            "properties": {
+                "language": {"type": "STRING"},
+                "content": {"type": "STRING"},
+            },
+        },
+        "citations": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "required": ["text"],
+                "properties": {
+                    "id": {"type": "STRING"},
+                    "text": {"type": "STRING"},
+                    "url": {"type": "STRING"},
+                },
+            },
+        },
     },
 }
 
@@ -435,12 +438,10 @@ def plan_document_stage(
     theme: Optional[str] = None,
     language: str = "en",
     reference_material: Any = None,
+    doc_type: Optional[str] = None,
+    kind: str = "pdf",
 ) -> Dict[str, Any]:
-    """Stage 1: Architect comprehensive document plan with Gemini.
-
-    Determines title, subtitle, visual theme, audience, tone, executive summary,
-    and planned section blueprint.
-    """
+    """Stage 1: Architect comprehensive document plan and tailored visual palette with Gemini."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not is_gemini_available():
         raise DocumentGenerationError("Gemini API key is not configured or invalid.")
@@ -470,7 +471,9 @@ def plan_document_stage(
     elif language.lower() in ("mr", "marathi"):
         lang_desc = "Marathi in native Devanagari script"
 
-    preferred_theme = select_theme_for_topic(topic, user_override=theme)
+    resolved_doc_type = classify_document_type(topic, kind=kind, user_override=doc_type)
+    doc_spec = get_document_type_spec(resolved_doc_type)
+    preferred_theme = select_theme_for_topic(topic, user_override=None if theme == "auto" else theme)
 
     sources = _normalize_reference_material(reference_material)
     source_context = ""
@@ -480,14 +483,19 @@ def plan_document_stage(
         )
 
     prompt = (
-        f"You are an elite research analyst and publication architect. "
-        f"Design a comprehensive, publication-grade document blueprint on the subject: '{topic}'.\n"
-        f"Language requirement: Write all content in {lang_desc}.\n"
-        f"Target length: Exactly {target_count} structured sections.\n"
-        f"Recommended visual theme: {preferred_theme}.\n"
-        f"You must include a mix of visuals across the sections: at least one section with 'metrics' "
-        f"for Bento KPI cards, at least one section with 'table' for quantitative data comparison, "
-        f"and key narrative sections.\n"
+        f"You are designing a {resolved_doc_type.replace('_', ' ')} on: '{topic}'.\n"
+        f"Language: Write all content in {lang_desc}.\n"
+        f"Target length: Exactly {target_count} distinct, non-overlapping sections tailored to the structure "
+        f"of a {resolved_doc_type.replace('_', ' ')} ({', '.join(doc_spec['structure'])}).\n"
+        f"Recommended preset theme: {preferred_theme}.\n\n"
+        f"DESIGN & SUBSTANCE RULES:\n"
+        f"1. Title & subtitle must be specific and informative—never generic templates like '{topic}: Strategic Analysis'.\n"
+        f"2. Each section must have a distinct, concrete analytical goal—never duplicate ideas across sections.\n"
+        f"3. Choose 'suggested_visual' thoughtfully per section ('metrics', 'table', 'chart', 'callout', 'code', or 'none') "
+        f"only where that visual genuinely adds clarity.\n"
+        f"4. In 'theme_palette', propose an accessible, topic-fitting color palette (bg_color, text_color, primary_color, "
+        f"secondary_color, accent_color) with high readability contrast and pick 'typography_feel' "
+        f"('modern_sans', 'classic_serif', 'technical', or 'editorial').\n"
         f"Return ONLY valid JSON matching the schema.{source_context}"
     )
 
@@ -518,6 +526,9 @@ def plan_document_stage(
     if not isinstance(plan, dict) or "sections" not in plan or not plan["sections"]:
         raise DocumentGenerationError("Gemini plan response did not include valid sections.")
 
+    if "document_type" not in plan or plan["document_type"] not in DOCUMENT_TYPES:
+        plan["document_type"] = resolved_doc_type
+
     return plan
 
 
@@ -527,12 +538,9 @@ def write_section_stage(
     doc_context: Dict[str, Any],
     language: str = "en",
     reference_material: Any = None,
+    quality_feedback: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Stage 2: Author deep, publication-grade section narrative with data tables and metrics.
-
-    Writes 300+ substantive words across multiple paragraphs, concrete bullet points,
-    and structured visual components (Bento KPI cards or comparison tables).
-    """
+    """Stage 2: Author substantive, non-generic section narrative with rich elements."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not is_gemini_available():
         raise DocumentGenerationError("Gemini API key is not configured or invalid.")
@@ -545,8 +553,9 @@ def write_section_stage(
     suggested_visual = section_plan.get("suggested_visual", "none")
 
     doc_title = doc_context.get("title", topic)
-    audience = doc_context.get("target_audience", "General Professional")
-    tone = doc_context.get("tone", "Authoritative, analytical")
+    doc_type = doc_context.get("document_type", "business_report")
+    audience = doc_context.get("target_audience", "Practitioners and decision-makers")
+    tone = doc_context.get("tone", "Direct, concrete, analytical")
 
     lang_desc = "English"
     if language.lower() in ("hi", "hindi"):
@@ -560,28 +569,37 @@ def write_section_stage(
     visual_instruction = ""
     if suggested_visual == "metrics":
         visual_instruction = (
-            "This section MUST include a 'metrics' list with 3-4 impactful quantitative KPI cards. "
-            "Each metric must have 'label' (short title) and 'value' (number/metric with unit, e.g., '99.4%', '< 250ms', '$4.2B')."
+            "Include 'metrics': 2-4 concrete KPI cards with 'label' and 'value' (number/metric with unit)."
         )
     elif suggested_visual == "table":
         visual_instruction = (
-            "This section MUST include a 'table' 2D array representing a structured comparison or dataset. "
-            "Row 0 must be column headers (e.g. ['Category', 'Benchmark', 'Projected', 'Variance']). "
-            "Followed by 3 to 5 detailed data rows."
+            "Include 'table': 2D array with header row first and 3-5 factual comparison rows."
+        )
+    elif suggested_visual == "callout":
+        visual_instruction = (
+            "Include 'callout': {'type': 'info'|'warning'|'tip', 'title': ..., 'text': ...} highlighting a critical nuance or takeaway."
+        )
+    elif suggested_visual == "code":
+        visual_instruction = (
+            "Include 'code': {'language': ..., 'content': ...} with a realistic, runnable snippet relevant to this section."
         )
 
+    feedback_block = f"\nREVISION REQUIREMENT: {quality_feedback}\n" if quality_feedback else ""
+
     prompt = (
-        f"You are writing a comprehensive, deep chapter for the document titled '{doc_title}'.\n"
+        f"You are writing a {doc_type.replace('_', ' ')} for {audience} (tone: {tone}).\n"
+        f"Document Title: '{doc_title}'\n"
         f"Current Section: '{heading}'\n"
-        f"Section Objective: {goal}\n"
-        f"Key Themes to Cover: {', '.join(str(k) for k in key_aspects)}\n"
-        f"Target Audience: {audience} | Tone: {tone}\n"
-        f"Language requirement: Write entirely in {lang_desc}.\n\n"
-        f"CONTENT REQUIREMENTS:\n"
-        f"1. 'text': Write a substantive, deeply analytical narrative of at least 250 to 350 words "
-        f"across multiple well-developed paragraphs. Avoid superficial summaries or generic fluff.\n"
-        f"2. 'bullets': Provide 4 to 6 specific, actionable, data-backed analytical observations.\n"
+        f"Section Goal: {goal}\n"
+        f"Topics to Cover: {', '.join(str(k) for k in key_aspects)}\n"
+        f"Language: Write entirely in {lang_desc}.\n\n"
+        f"CONTENT RULES (STRICT):\n"
+        f"1. Every sentence must contain information specific to '{topic}' — omit any generic sentence that could apply to another subject unchanged.\n"
+        f"2. Write 200-350 words across 2-3 clear paragraphs separated by blank lines (\\n\\n) in 'text'. Include concrete numbers, mechanisms, named examples, or trade-offs.\n"
+        f"3. Do NOT use empty buzzwords or filler phrases ('comprehensive analysis', 'strategic framework', 'key insights', 'robust architecture', 'paradigm shift', 'cutting-edge technology', 'in today's rapidly evolving', 'leveraging the power of', 'seamless integration').\n"
+        f"4. 'bullets': Provide 3-5 crisp, specific observations (omit bullets if prose alone is stronger).\n"
         f"{visual_instruction}\n"
+        f"{feedback_block}"
         f"Return ONLY valid JSON matching the schema.{source_context}"
     )
 
@@ -611,7 +629,6 @@ def write_section_stage(
     if not isinstance(sec_data, dict):
         raise DocumentGenerationError(f"Gemini returned invalid section content for '{heading}'.")
 
-    # Ensure heading is preserved
     if "heading" not in sec_data or not sec_data["heading"]:
         sec_data["heading"] = heading
 
@@ -626,11 +643,10 @@ def generate_multistage_document(
     language: str = "en",
     reference_material: Any = None,
     allow_offline_template: bool = False,
+    doc_type: Optional[str] = None,
+    kind: str = "pdf",
 ) -> Dict[str, Any]:
-    """Execute the multi-stage document generation pipeline: Plan -> Write Sections -> Assemble.
-
-    Generates 8-15+ page documents with Bento metrics, comparison tables, and substantive narrative.
-    """
+    """Execute the multi-stage document pipeline: Plan -> Write -> Quality Gate -> Assemble."""
     if not is_gemini_available():
         if allow_offline_template:
             return _build_fallback_outline(topic, language, reference_material)
@@ -639,7 +655,6 @@ def generate_multistage_document(
         )
 
     try:
-        # Stage 1: Plan
         logger.info("Executing Document Stage 1 (Architecting Blueprint) for '%s'...", topic)
         plan = plan_document_stage(
             topic=topic,
@@ -648,27 +663,35 @@ def generate_multistage_document(
             theme=theme,
             language=language,
             reference_material=reference_material,
+            doc_type=doc_type,
+            kind=kind,
         )
 
         doc_title = plan.get("title") or topic.title()
-        doc_theme = plan.get("theme") or select_theme_for_topic(topic, user_override=theme)
+        resolved_doc_type = plan.get("document_type") or classify_document_type(topic, kind=kind, user_override=doc_type)
+        doc_theme = plan.get("theme") or select_theme_for_topic(topic, user_override=None if theme == "auto" else theme)
+
+        # Build dynamic theme config only when AI returned theme_palette and user didn't lock a named preset
+        custom_theme_cfg: Optional[Dict[str, Any]] = None
+        if isinstance(plan.get("theme_palette"), dict) and (not theme or theme == "auto"):
+            palette_payload = dict(plan["theme_palette"])
+            palette_payload.setdefault("name", doc_theme or "custom")
+            custom_theme_cfg = build_dynamic_theme(palette_payload)
+
         section_blueprints = plan.get("sections", [])
 
-        # Stage 2: Write section by section
         logger.info("Executing Document Stage 2 (Drafting %d Chapters) for '%s'...", len(section_blueprints), topic)
         detailed_sections: List[Dict[str, Any]] = []
 
-        # If executive summary exists in plan, add it as first section if not already present
         exec_sum = plan.get("executive_summary")
-        if exec_sum and not any("executive summary" in s.get("heading", "").lower() for s in section_blueprints):
+        if exec_sum and resolved_doc_type not in ("one_pager", "letter", "resume") and not any(
+            "summary" in s.get("heading", "").lower() or "abstract" in s.get("heading", "").lower()
+            for s in section_blueprints
+        ):
             detailed_sections.append({
-                "heading": "1. Executive Summary",
+                "heading": "Abstract" if resolved_doc_type == "research_paper" else "Executive Summary",
                 "text": str(exec_sum),
-                "bullets": [
-                    f"Document scope: Comprehensive strategic analysis of {topic}.",
-                    f"Target audience: {plan.get('target_audience', 'Stakeholders and leadership')}.",
-                    f"Core tone: {plan.get('tone', 'Authoritative analytical synthesis')}.",
-                ],
+                "bullets": [],
             })
 
         for idx, sec_plan in enumerate(section_blueprints):
@@ -681,6 +704,24 @@ def generate_multistage_document(
                     language=language,
                     reference_material=reference_material,
                 )
+                # Quality gate: check for high filler density on live generated sections
+                sec_text = " ".join([str(sec_content.get("text") or "")] + [str(b) for b in (sec_content.get("bullets") or [])])
+                if filler_score(sec_text) >= 0.25:
+                    logger.info("  Quality gate flagged filler in '%s'; regenerating once...", sec_plan.get("heading"))
+                    try:
+                        sec_content = write_section_stage(
+                            topic=topic,
+                            section_plan=sec_plan,
+                            doc_context=plan,
+                            language=language,
+                            reference_material=reference_material,
+                            quality_feedback=(
+                                "Previous draft contained generic filler phrases. Rewrite with concrete facts, "
+                                "specific mechanisms, and zero buzzwords."
+                            ),
+                        )
+                    except Exception:
+                        pass
                 detailed_sections.append(sec_content)
             except Exception as sec_exc:
                 logger.warning("Failed drafting detailed section '%s': %s. Using basic section.", sec_plan.get("heading"), sec_exc)
@@ -692,15 +733,21 @@ def generate_multistage_document(
 
         from creator.tools import _normalize_sections
         normalized = _normalize_sections(detailed_sections)
+        quality_report = evaluate_document_quality(normalized)
 
-        return {
+        result_payload: Dict[str, Any] = {
             "title": doc_title,
-            "subtitle": plan.get("subtitle", f"A Strategic Analysis of {topic}"),
+            "subtitle": plan.get("subtitle", ""),
+            "doc_type": resolved_doc_type,
             "theme": doc_theme,
             "sections": normalized,
             "audience": plan.get("target_audience", ""),
             "tone": plan.get("tone", ""),
+            "quality": quality_report,
         }
+        if custom_theme_cfg is not None:
+            result_payload["theme_config"] = custom_theme_cfg
+        return result_payload
 
     except Exception as exc:
         logger.error("Multi-stage document generation failed for '%s': %s", topic, exc)
@@ -716,10 +763,13 @@ def _request_gemini_outline(
     topic: str,
     language: str,
     reference_material: Any = None,
+    doc_type: Optional[str] = None,
+    kind: str = "pdf",
 ) -> Optional[Dict[str, Any]]:
-    """Single-pass structured JSON document outline request from Google Gemini.
+    """Single-pass structured JSON document request from Google Gemini.
 
-    Maintained for fast lightweight outlines or backward compatibility.
+    Generates substantive, anti-slop prose, document type classification,
+    and an optional document-specific color palette.
     """
     if not is_gemini_available():
         return None
@@ -733,6 +783,8 @@ def _request_gemini_outline(
     elif language.lower() in ("mr", "marathi"):
         lang_desc = "Marathi in native Devanagari script"
 
+    resolved_doc_type = classify_document_type(topic, kind=kind, user_override=doc_type)
+
     sources = _normalize_reference_material(reference_material)
     source_context = ""
     if sources:
@@ -742,11 +794,17 @@ def _request_gemini_outline(
             + json.dumps(sources, ensure_ascii=False)
         )
     prompt = (
-        f"You are an expert technical author. Create a comprehensive, professional document outline about '{topic}'. "
-        f"Language requirement: You MUST write the entire document in {lang_desc}. "
-        f"Output ONLY a raw, valid JSON object with exact keys: 'title' (string), and 'sections' (list of 4 to 6 objects). "
-        f"Each section object MUST contain: 'heading' (string), 'text' (detailed explanatory narrative), and 'bullets' (list of 3-4 bullet strings). "
-        f"Do NOT wrap in markdown explanation. Return pure JSON.{source_context}"
+        f"You are an expert practitioner writing a {resolved_doc_type.replace('_', ' ')} on '{topic}'. "
+        f"Language requirement: Write the entire document in {lang_desc}. "
+        f"Output ONLY a raw, valid JSON object with keys: "
+        f"'title' (specific, non-generic string), 'subtitle' (concise informative subtitle), "
+        f"'document_type' (one of {list(DOCUMENT_TYPES.keys())}), "
+        f"'theme_palette' (object with bg_color, text_color, primary_color, secondary_color, accent_color, typography_feel in ['modern_sans','classic_serif','technical','editorial'] tailored to the topic), "
+        f"and 'sections' (list of 4 to 6 distinct objects). "
+        f"CONTENT RULES: Every sentence must contain concrete facts, mechanisms, numbers, or domain specifics about '{topic}'—never generic filler ('comprehensive analysis', 'robust architecture', 'strategic framework', 'paradigm shift'). "
+        f"Each section MUST contain: 'heading' (string), 'text' (150-250 words across 2 paragraphs separated by \\n\\n), and 'bullets' (3-4 concrete points, or empty list if prose is better). "
+        f"Include varied rich elements across different sections where genuinely useful: 'metrics' ([{{'label','value'}}]), 'table' (2D string array with header row), 'callout' ({{'type':'info'|'warning'|'tip','title','text'}}), or 'code' ({{'language','content'}}). "
+        f"Return pure JSON only.{source_context}"
     )
 
     try:
@@ -774,6 +832,10 @@ def _request_gemini_outline(
             if isinstance(parsed["sections"], (list, tuple)) and len(parsed["sections"]) >= 1:
                 from creator.tools import _normalize_sections
                 parsed["sections"] = _normalize_sections(parsed["sections"])
+                if isinstance(parsed.get("theme_palette"), dict):
+                    parsed["theme_config"] = build_dynamic_theme(parsed["theme_palette"])
+                if not parsed.get("doc_type"):
+                    parsed["doc_type"] = parsed.get("document_type") or resolved_doc_type
                 return parsed
         logger.warning("Gemini returned a document outline in an invalid structure.")
 
@@ -792,6 +854,8 @@ def generate_outline(
     theme: Optional[str] = None,
     multistage: bool = True,
     allow_offline_template: bool = False,
+    doc_type: Optional[str] = None,
+    kind: str = "pdf",
 ) -> Dict[str, Any]:
     """Generate a document outline via multi-stage planning or deterministic fallback.
 
@@ -804,6 +868,8 @@ def generate_outline(
         theme: Optional visual theme name.
         multistage: Whether to run the deep multi-stage pipeline (default True).
         allow_offline_template: Whether to permit fallback to built-in template on failure.
+        doc_type: Optional explicit document type override.
+        kind: Target format ('pdf', 'docx', 'pptx', 'web').
 
     Returns:
         Dict[str, Any]: Validated outline with 'title' and 'sections'.
@@ -819,12 +885,20 @@ def generate_outline(
                     language=language,
                     reference_material=reference_material,
                     allow_offline_template=allow_offline_template,
+                    doc_type=doc_type,
+                    kind=kind,
                 )
             except DocumentGenerationError:
                 if not allow_offline_template:
                     raise
         else:
-            outline = _request_gemini_outline(topic, language, reference_material)
+            outline = _request_gemini_outline(
+                topic,
+                language,
+                reference_material,
+                doc_type=doc_type,
+                kind=kind,
+            )
             if outline:
                 return outline
 
@@ -846,28 +920,28 @@ def create_document(
     pages: Optional[int] = None,
     allow_offline_template: bool = True,
     multistage: bool = False,
+    doc_type: Optional[str] = None,
+    cover_variant: Optional[str] = None,
+    branding: bool = False,
 ) -> str:
     """Generate a complete, professionally formatted document from a single topic directive.
 
-    Implements:
-    1. Multi-stage planning and drafting pipeline producing 8-15+ page documents.
-    2. Dynamic visual theme selection across all 10 themes in creator/themes.py.
-    3. Bento metric KPI cards and structured data comparison tables.
-    4. Native TrueType Devanagari fonts for Hindi/Marathi text.
-    5. Clean error reporting without silent hardcoded template substitutions in live mode.
-
     Args:
-        topic: Subject or prompt (e.g. 'Solar Energy', 'AI in Healthcare', 'प्रकल्प व्यवस्थापन').
+        topic: Subject or prompt (e.g. 'Solar Energy', 'AI in Healthcare').
         kind: Document format ('pdf', 'docx', 'pptx', 'web'). Default is 'pdf'.
-        theme: Theme style or None for auto-selection from 10 themes.
+        theme: Theme style, 'auto' for AI-generated palette, or None for auto-selection.
         language: Language ('en', 'hi', 'mr'). Default is 'en'.
         out_dir: Directory where the document will be saved (default 'workspace').
         auto_open: Whether to automatically launch the file on Windows desktop.
+        author: Optional document author.
         reference_material: Optional search sources or notes.
         depth: Depth level ('brief', 'standard', 'detailed'). Default 'standard'.
         pages: Optional target page count (e.g. 10).
         allow_offline_template: Whether to permit offline template fallback if Gemini is absent.
         multistage: Whether to run full multi-stage section-by-section generator.
+        doc_type: Optional explicit document type ('research_paper', 'business_report', 'one_pager', 'letter', 'resume', 'presentation_deck', 'technical_doc').
+        cover_variant: Optional cover variant ('executive', 'academic', 'minimal', 'editorial', 'showcase').
+        branding: Whether to include JARVIS branding in headers/footers (default False).
 
     Returns:
         str: Absolute or resolved path to the created document file.
@@ -887,27 +961,51 @@ def create_document(
     if clean_kind not in ("pdf", "docx", "pptx", "web"):
         raise ValueError(f"Unsupported document kind '{kind}'. Must be 'pdf', 'docx', 'pptx', or 'web'.")
 
-    # Select optimal theme from all 10 themes
-    effective_theme = select_theme_for_topic(clean_topic, user_override=theme)
+    norm_theme_arg = str(theme or "").strip().lower().replace(" ", "_").replace("-", "_")
+    explicit_clean_light = bool(
+        re.search(r"\b(?:clean[\s_-]*light|light[\s_-]+(?:theme|style|mode))\b", clean_topic, re.I)
+    )
+    user_forced_theme = bool(
+        norm_theme_arg
+        and norm_theme_arg != "auto"
+        and (norm_theme_arg != "clean_light" or explicit_clean_light)
+    )
+    effective_theme: Any = select_theme_for_topic(
+        clean_topic,
+        user_override=theme if user_forced_theme else None,
+    )
+    resolved_doc_type = classify_document_type(clean_topic, kind=clean_kind, user_override=doc_type)
 
-    # Determine multistage: default True if pages >= 4 or depth is detailed, or if live API key is present
-    should_multistage = multistage or (is_gemini_available() and (pages is not None and pages >= 3 or depth.lower() in ("detailed", "comprehensive", "deep", "long")))
+    should_multistage = multistage or (
+        is_gemini_available()
+        and (
+            (pages is not None and pages >= 3)
+            or depth.lower() in ("detailed", "comprehensive", "deep", "long")
+        )
+    )
 
-    # Generate or retrieve structured outline
     outline = generate_outline(
         clean_topic,
         language=language,
         reference_material=reference_material,
         depth=depth,
         pages=pages,
-        theme=effective_theme,
+        theme=effective_theme if user_forced_theme else "auto",
         multistage=should_multistage,
         allow_offline_template=allow_offline_template,
+        doc_type=resolved_doc_type,
+        kind=clean_kind,
     )
     doc_title: str = outline.get("title", clean_topic)
+    doc_subtitle: Optional[str] = outline.get("subtitle") or None
     sections: List[Dict[str, Any]] = outline.get("sections", [])
-    if outline.get("theme"):
-        effective_theme = outline["theme"]
+    resolved_doc_type = outline.get("doc_type") or outline.get("document_type") or resolved_doc_type
+
+    if not user_forced_theme:
+        if isinstance(outline.get("theme_config"), dict):
+            effective_theme = outline["theme_config"]
+        elif outline.get("theme"):
+            effective_theme = outline["theme"]
 
     if not sections:
         fallback = _build_fallback_outline(
@@ -918,23 +1016,32 @@ def create_document(
         doc_title = fallback["title"]
         sections = fallback["sections"]
 
-    norm_dir_lower = str(out_dir).replace("\\", "/").lower()
-    if norm_dir_lower == "desktop" or norm_dir_lower.startswith("desktop/") or "desktop" in norm_dir_lower:
+    norm_dir_lower = str(out_dir).replace("\\", "/").strip("/").lower()
+    out_parts = Path(str(out_dir)).parts
+    if ".." not in out_parts and norm_dir_lower in ("desktop", "~/desktop"):
         effective_dir = str(Path.home() / "Desktop")
-    elif "desktop" in clean_topic.lower() and norm_dir_lower == "workspace":
-        effective_dir = str(Path.home() / "Desktop")
+    elif ".." not in out_parts and norm_dir_lower.startswith("desktop/"):
+        effective_dir = str(Path.home().joinpath("Desktop", *out_parts[1:]))
     else:
         effective_dir = out_dir
 
-    # Dispatch to appropriate format maker
+    doc_spec = get_document_type_spec(resolved_doc_type)
+    use_cover = bool(doc_spec.get("cover_page", True))
+    use_cover_variant = cover_variant or doc_spec.get("cover_variant")
+
     if clean_kind == "pdf":
         return make_pdf(
             title=doc_title,
             sections=sections,
             theme=effective_theme,
             out_dir=effective_dir,
+            subtitle=doc_subtitle,
             auto_open=auto_open,
+            cover_page=use_cover,
+            cover_variant=use_cover_variant,
+            doc_type=resolved_doc_type,
             author=author,
+            branding=branding,
         )
     elif clean_kind == "docx":
         return make_docx(
@@ -942,8 +1049,13 @@ def create_document(
             sections=sections,
             theme=effective_theme,
             out_dir=effective_dir,
+            subtitle=doc_subtitle,
             auto_open=auto_open,
+            cover_page=use_cover,
+            cover_variant=use_cover_variant,
+            doc_type=resolved_doc_type,
             author=author,
+            branding=branding,
         )
     elif clean_kind == "web":
         from creator.web_maker import make_website
@@ -954,6 +1066,9 @@ def create_document(
             out_dir=effective_dir,
             auto_open=auto_open,
             author=author,
+            hero_tagline=doc_subtitle,
+            doc_type=resolved_doc_type,
+            branding=branding,
             language=language,
         )
     else:  # pptx
@@ -962,6 +1077,11 @@ def create_document(
             sections=sections,
             theme=effective_theme,
             out_dir=effective_dir,
+            subtitle=doc_subtitle,
             auto_open=auto_open,
+            cover_page=use_cover,
+            cover_variant=use_cover_variant,
+            doc_type=resolved_doc_type,
             author=author,
+            branding=branding,
         )

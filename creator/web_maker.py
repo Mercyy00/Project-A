@@ -29,6 +29,7 @@ from creator.themes import (
     contains_devanagari,
     get_theme,
     hex_to_rgb,
+    resolve_theme_and_typography,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,15 @@ def get_curated_stock_images(topic: str, count: int = 3) -> List[Dict[str, str]]
     return [pool[i % len(pool)] for i in range(count)]
 
 
+def _format_inline_html(text: str) -> str:
+    """Escape HTML and format inline markdown (`code`, **bold**, *italic*)."""
+    escaped = html.escape(str(text or ""))
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", escaped)
+    return escaped
+
+
 def _sanitize_slug(title: str, max_words: int = 6) -> str:
     """Generate safe, clean filesystem filename slug from a title."""
     clean = re.sub(r"[^\w\s-]", "", title.lower())
@@ -87,38 +97,45 @@ def _sanitize_slug(title: str, max_words: int = 6) -> str:
 def make_website(
     title: str,
     sections: List[Dict[str, Any]],
-    theme: str = "clean_light",
+    theme: Any = "clean_light",
     out_dir: str = "workspace",
     auto_open: bool = True,
     filename: Optional[str] = None,
     hero_tagline: Optional[str] = None,
     language: str = "en",
+    doc_type: Optional[str] = None,
+    author: Optional[str] = None,
+    branding: bool = False,
     **kwargs: Any,
 ) -> str:
     """Generate a self-contained, publication-grade responsive website artifact.
 
     Args:
         title: Main title of the website/artifact.
-        sections: List of section dicts containing 'heading', 'text', 'bullets', 'metrics', or 'table'.
-        theme: Theme name ('clean_light', 'dark_pro', 'colourful', 'tech_innovation', 'ocean_depths', etc.).
+        sections: List of section dicts containing 'heading', 'text', 'bullets', 'metrics', 'table', 'callout', 'code', or 'citations'.
+        theme: Theme name or custom palette dictionary.
         out_dir: Output directory (defaults to 'workspace').
         auto_open: Whether to automatically launch the file in default browser (default: True).
         filename: Optional custom filename (defaults to '<slug>.html').
         hero_tagline: Optional introductory tagline displayed in hero banner.
         language: Content language ('en', 'hi', 'mr').
+        doc_type: Optional document type key for typography tuning.
+        author: Optional author name.
+        branding: If True, display JARVIS branding (default: False).
 
     Returns:
         str: Absolute filesystem path to the created HTML file.
     """
-    clean_title = (title or "Project Showcase").strip()
-    theme_cfg = get_theme(theme)
+    clean_title = (title or "Document").strip()
+    theme_cfg = resolve_theme_and_typography(theme, doc_type=doc_type)
 
     # Resolve output directory
     target_dir = Path(out_dir).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
 
     if filename:
-        clean_name = filename if filename.endswith(".html") else f"{filename}.html"
+        safe_leaf = Path(str(filename)).name or "index.html"
+        clean_name = safe_leaf if safe_leaf.endswith(".html") else f"{safe_leaf}.html"
     else:
         slug = _sanitize_slug(clean_title)
         theme_suffix = theme_cfg.get("name", "clean_light")
@@ -211,14 +228,73 @@ def make_website(
 
         sec_id = f"sec-{idx + 1}"
         heading = html.escape(str(sec.get("heading", f"Section {idx + 1}")))
-        text_content = html.escape(str(sec.get("text", "")))
+        raw_text = str(sec.get("text", "")).strip()
+        text_paragraphs = [
+            f'<p class="section-body">{_format_inline_html(p)}</p>'
+            for p in re.split(r"\n\s*\n", raw_text)
+            if p.strip()
+        ]
+        prose_html = "\n".join(text_paragraphs)
+
+        callout_html = ""
+        callout_obj = sec.get("callout")
+        if callout_obj:
+            if isinstance(callout_obj, dict):
+                c_type = str(callout_obj.get("type", "info")).strip().lower()
+                c_title = html.escape(str(callout_obj.get("title") or c_type.upper()))
+                c_text = html.escape(str(callout_obj.get("text") or ""))
+            else:
+                c_type = "info"
+                c_title = "NOTE"
+                c_text = html.escape(str(callout_obj))
+            callout_html = f"""
+            <div class="callout-box callout-{html.escape(c_type)}">
+                <div class="callout-title">{c_title}</div>
+                <div class="callout-text">{c_text}</div>
+            </div>
+            """
+
+        code_html = ""
+        code_obj = sec.get("code")
+        if code_obj:
+            if isinstance(code_obj, dict):
+                c_lang = html.escape(str(code_obj.get("language") or "code"))
+                c_code = html.escape(str(code_obj.get("content") or ""))
+            else:
+                c_lang = "code"
+                c_code = html.escape(str(code_obj))
+            code_id = f"code-{idx + 1}"
+            code_html = f"""
+            <div class="code-container">
+                <div class="code-header">
+                    <span class="code-lang">{c_lang}</span>
+                    <button type="button" class="copy-code-btn" onclick="copyCode('{code_id}', this)">Copy</button>
+                </div>
+                <pre class="code-pre"><code id="{code_id}">{c_code}</code></pre>
+            </div>
+            """
+
+        citations_html = ""
+        citations = sec.get("citations")
+        if citations and isinstance(citations, list):
+            cit_items = []
+            for c_idx, cit in enumerate(citations, start=1):
+                if isinstance(cit, dict):
+                    cid = html.escape(str(cit.get("id", c_idx)))
+                    ctext = html.escape(str(cit.get("text", "")))
+                    curl = str(cit.get("url", "")).strip()
+                    link_part = f' — <a href="{html.escape(curl)}" target="_blank" rel="noopener">{html.escape(curl)}</a>' if curl else ""
+                    cit_items.append(f'<li><span class="cit-id">[{cid}]</span> {ctext}{link_part}</li>')
+                else:
+                    cit_items.append(f'<li><span class="cit-id">[{c_idx}]</span> {html.escape(str(cit))}</li>')
+            citations_html = f'<ul class="citations-list">{"".join(cit_items)}</ul>'
 
         bullets_html = ""
         bullets = sec.get("bullets", [])
         if bullets and isinstance(bullets, list):
             items = []
             for b in bullets:
-                b_str = html.escape(str(b))
+                b_str = _format_inline_html(str(b))
                 items.append(f"""
                 <li class="bullet-item">
                     <span class="bullet-bullet">
@@ -300,14 +376,28 @@ def make_website(
                 <span class="section-number">0{idx + 1}</span>
                 <h2 class="section-title">{heading}</h2>
             </div>
-            {f'<p class="section-body">{text_content}</p>' if text_content else ''}
+            {prose_html}
+            {callout_html}
+            {code_html}
             {bullets_html}
             {table_html}
             {gallery_html}
+            {citations_html}
         </section>
         """)
 
     body_sections_markup = "\n".join(sections_markup_list)
+    page_title_tag = f"{html.escape(clean_title)} — J.A.R.V.I.S." if branding else html.escape(clean_title)
+    pill_label = (
+        f"Project J.A.R.V.I.S. • {html.escape(theme_cfg.get('name', 'custom').upper())}"
+        if branding
+        else html.escape((doc_type or theme_cfg.get("name", "document")).replace("_", " ").upper())
+    )
+    footer_label = (
+        "Generated with J.A.R.V.I.S. Core"
+        if branding
+        else html.escape(author.strip() if author and author.strip() else clean_title)
+    )
 
     # Complete HTML Document
     html_content = f"""<!DOCTYPE html>
@@ -315,7 +405,7 @@ def make_website(
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{html.escape(clean_title)} — J.A.R.V.I.S. Artifact</title>
+    <title>{page_title_tag}</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="{web_font_import}" rel="stylesheet">
@@ -816,6 +906,69 @@ def make_website(
             font-weight: 600;
         }}
 
+        /* Callout, Code & Citations */
+        .callout-box {{
+            margin: 1.25rem 0;
+            padding: 1rem 1.25rem;
+            border-left: 4px solid var(--primary);
+            background: rgba(var(--primary-rgb), 0.05);
+            border-radius: 0 10px 10px 0;
+        }}
+        .callout-warning {{ border-left-color: #D97706; background: rgba(217, 119, 6, 0.08); }}
+        .callout-tip {{ border-left-color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }}
+        .callout-title {{ font-weight: 700; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--primary); margin-bottom: 0.35rem; }}
+        .callout-text {{ font-size: 0.98rem; color: var(--text); }}
+
+        .code-container {{
+            margin: 1.25rem 0;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            overflow: hidden;
+            background: var(--bg);
+        }}
+        .code-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.5rem 1rem;
+            background: var(--card-bg);
+            border-bottom: 1px solid var(--border);
+            font-size: 0.75rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            color: var(--subtitle);
+        }}
+        .copy-code-btn {{
+            background: transparent;
+            border: 1px solid var(--border);
+            color: var(--text);
+            border-radius: 6px;
+            padding: 0.2rem 0.6rem;
+            font-size: 0.75rem;
+            cursor: pointer;
+        }}
+        .code-pre {{
+            margin: 0;
+            padding: 1rem;
+            overflow-x: auto;
+            font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+            font-size: 0.88rem;
+            line-height: 1.5;
+        }}
+        .citations-list {{
+            list-style: none;
+            margin-top: 1.25rem;
+            padding-top: 0.85rem;
+            border-top: 1px dashed var(--border);
+            font-size: 0.85rem;
+            color: var(--subtitle);
+            display: flex;
+            flex-direction: column;
+            gap: 0.35rem;
+        }}
+        .citations-list a {{ color: var(--primary); }}
+        .cit-id {{ font-weight: 700; color: var(--primary); }}
+
         /* Responsive */
         @media (max-width: 768px) {{
             .navbar {{
@@ -852,7 +1005,7 @@ def make_website(
         <header class="hero">
             <div class="hero-pill">
                 <span class="live-dot"></span>
-                <span>Project J.A.R.V.I.S. • {html.escape(theme_cfg.get("name", "Artifact").upper())}</span>
+                <span>{pill_label}</span>
             </div>
             <h1 class="hero-title">{html.escape(clean_title)}</h1>
             <p class="hero-tagline">{html.escape(tagline)}</p>
@@ -866,7 +1019,7 @@ def make_website(
 
         <footer class="footer">
             <div class="footer-brand">
-                Generated with Claude Quality &amp; J.A.R.V.I.S. Core
+                {footer_label}
             </div>
             <div class="footer-tag">
                 <span>Theme: {html.escape(theme_cfg.get("name", "clean_light"))}</span>
@@ -875,6 +1028,15 @@ def make_website(
     </div>
 
     <script>
+        function copyCode(codeId, btn) {{
+            const el = document.getElementById(codeId);
+            if (!el || !navigator.clipboard) return;
+            navigator.clipboard.writeText(el.textContent).then(() => {{
+                const prev = btn.textContent;
+                btn.textContent = 'Copied';
+                setTimeout(() => btn.textContent = prev, 1500);
+            }});
+        }}
         // Interactive table search filtering
         function filterTable(tableId, query) {{
             const table = document.getElementById(tableId);

@@ -1,21 +1,20 @@
-"""Day 2 & Day 3: Themed PDF Maker using ReportLab Platypus (Claude-Quality Elevation).
+"""Themed PDF Maker using ReportLab Platypus.
 
-Author: Document Engineer
-Module: creator.pdf_maker
-
-Generates publication-grade, beautifully styled, multi-page PDFs with:
-- Executive cover page (full-bleed accent stripe, subtitle, structured metadata card)
-- Bento grid metric callouts (2x2 key metric cards with accent borders and bold numerals)
-- Themed headings, paragraphs, and bullet points
-- Formatted modern tables with header and alternating row colors
-- Devanagari font embedding (Noto Sans Devanagari) preventing square-box corruption
-- Dynamic footer with page numbers ('Page X of Y')
-- Optional auto-open feature using os.startfile()
-- Strict Python 3.11+ type hints, robust error handling, and multi-theme support.
+Generates publication-grade, layout-adaptive multi-page PDFs with:
+- 5 cover page variants (executive, academic, minimal, editorial, showcase)
+- Content-aware section layouts via LayoutEngine (metrics_hero, data_focused,
+  multi_column, narrative, callout_highlight, code_focused, standard)
+- Doc-type-aware typography & bundled TrueType font embedding (Georgia, Calibri,
+  Arial, Consolas, JetBrains Mono, Noto Sans Devanagari)
+- Rich content elements: callout boxes, syntax-formatted code blocks, citations,
+  bento KPI grids, modern tables, and embedded charts
+- Clean output without forced product branding by default (opt-in `branding=True`)
 """
 
 from __future__ import annotations
 
+import html
+import logging
 import os
 from pathlib import Path
 import re
@@ -30,6 +29,7 @@ from reportlab.platypus import (
     Image as RLImage,
     PageBreak,
     Paragraph,
+    Preformatted,
     SimpleDocTemplate,
     Spacer,
     Table,
@@ -37,12 +37,15 @@ from reportlab.platypus import (
 )
 
 from creator.chart_maker import generate_chart
+from creator.doc_types import get_document_type_spec
+from creator.layout_engine import LayoutEngine
 from creator.themes import (
     THEMES,
     contains_devanagari,
-    get_theme,
-    register_devanagari_fonts,
+    resolve_theme_and_typography,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -58,12 +61,12 @@ class NumberedCanvas(canvas.Canvas):
         self._startPage()
 
     def save(self) -> None:
-        """Draw running footers on each captured page with total page count."""
+        """Draw running headers and footers on each captured page with total page count."""
         num_pages = len(self._saved_page_states)
         theme_cfg = getattr(self, "_theme_cfg", THEMES["clean_light"])
-        doc_title = getattr(self, "_doc_title", "Project JARVIS")
+        doc_title = getattr(self, "_doc_title", "Document")
 
-        text_hex = theme_cfg.get("text_color", "#1E293B")
+        text_hex = theme_cfg.get("subtitle_color", theme_cfg.get("text_color", "#64748B"))
         border_hex = theme_cfg.get("border_color", "#CBD5E1")
         footer_color = colors.HexColor(text_hex)
         line_color = colors.HexColor(border_hex)
@@ -71,71 +74,79 @@ class NumberedCanvas(canvas.Canvas):
         has_cover = getattr(self, "_has_cover_page", True)
         header_text = getattr(self, "_header_text", None)
         footer_text = getattr(self, "_footer_text", None)
+        branding = getattr(self, "_branding", False)
+        margin_pt = float(theme_cfg.get("spacing", {}).get("margin", 54))
+        body_font = theme_cfg.get("body_font", "Helvetica")
+        if contains_devanagari(header_text or "") or contains_devanagari(footer_text or "") or contains_devanagari(doc_title):
+            footer_font = "Helvetica"
+        else:
+            footer_font = body_font if body_font in ("Helvetica", "Times-Roman") else "Helvetica"
 
         for state in self._saved_page_states:
             self.__dict__.update(state)
             page_num = self._pageNumber
 
-            # Only show footer on pages after cover page (or all pages if no cover page)
             show_decorations = (page_num > 1) if has_cover else True
             if show_decorations:
                 self.saveState()
-                self.setFont("Helvetica", 9)
+                self.setFont(footer_font, 8.5)
                 self.setFillColor(footer_color)
                 self.setStrokeColor(line_color)
                 self.setLineWidth(0.5)
 
-                # Running header line and text if provided
                 if header_text:
-                    self.line(54, 792 - 45, 612 - 54, 792 - 45)
-                    self.drawString(54, 792 - 38, str(header_text)[:75])
+                    self.line(margin_pt, 792 - 42, 612 - margin_pt, 792 - 42)
+                    self.drawString(margin_pt, 792 - 35, str(header_text)[:75])
 
-                # Running divider line
-                self.line(54, 45, 612 - 54, 45)
+                self.line(margin_pt, 42, 612 - margin_pt, 42)
 
-                # Left: Document Title or custom footer text
                 if footer_text:
-                    self.drawString(54, 32, str(footer_text)[:65])
+                    self.drawString(margin_pt, 30, str(footer_text)[:68])
                 else:
-                    clean_title = doc_title[:45] + ("..." if len(doc_title) > 45 else "")
-                    self.drawString(54, 32, f"{clean_title} • Project JARVIS")
+                    clean_title = doc_title[:52] + ("..." if len(doc_title) > 52 else "")
+                    left_label = f"{clean_title} • Project JARVIS" if branding else clean_title
+                    self.drawString(margin_pt, 30, left_label)
 
-                # Right: Page X of Y
                 page_str = f"Page {page_num} of {num_pages}"
-                self.drawRightString(612 - 54, 32, page_str)
+                self.drawRightString(612 - margin_pt, 30, page_str)
                 self.restoreState()
 
             canvas.Canvas.showPage(self)
         canvas.Canvas.save(self)
 
 
-def _draw_page_background(canvas_obj: canvas.Canvas, doc: SimpleDocTemplate, theme_cfg: Dict[str, Any], is_cover: bool) -> None:
-    """Draw full-page background color and executive cover decorations.
-
-    Args:
-        canvas_obj: ReportLab canvas instance.
-        doc: Document template.
-        theme_cfg: Active theme dictionary.
-        is_cover: Whether this is the first (cover) page.
-    """
+def _draw_page_background(
+    canvas_obj: canvas.Canvas,
+    doc: SimpleDocTemplate,
+    theme_cfg: Dict[str, Any],
+    is_cover: bool,
+    cover_variant: str = "executive",
+) -> None:
+    """Draw full-page background color and variant-specific cover accents."""
     canvas_obj.saveState()
     bg_hex = theme_cfg.get("bg_color", "#FFFFFF")
     page_w, page_h = doc.pagesize
 
-    # Background wash
     canvas_obj.setFillColor(colors.HexColor(bg_hex))
     canvas_obj.rect(0, 0, page_w, page_h, fill=1, stroke=0)
 
-    # Executive Cover Page: Full-bleed accent stripe at top
     if is_cover:
-        stripe_hex = theme_cfg.get("cover_stripe_color", theme_cfg.get("primary_color", "#1E40AF"))
-        canvas_obj.setFillColor(colors.HexColor(stripe_hex))
-        canvas_obj.rect(0, page_h - 18, page_w, 18, fill=1, stroke=0)
-
-        # Thin secondary accent pinstripe
+        prim_hex = theme_cfg.get("cover_stripe_color", theme_cfg.get("primary_color", "#1E40AF"))
         sec_hex = theme_cfg.get("secondary_color", "#3B82F6")
-        canvas_obj.setFillColor(colors.HexColor(sec_hex))
-        canvas_obj.rect(0, page_h - 22, page_w, 4, fill=1, stroke=0)
+        if cover_variant == "showcase":
+            canvas_obj.setFillColor(colors.HexColor(prim_hex))
+            canvas_obj.rect(0, page_h - 260, page_w, 260, fill=1, stroke=0)
+            canvas_obj.setFillColor(colors.HexColor(sec_hex))
+            canvas_obj.rect(0, page_h - 266, page_w, 6, fill=1, stroke=0)
+        elif cover_variant == "executive":
+            canvas_obj.setFillColor(colors.HexColor(prim_hex))
+            canvas_obj.rect(0, page_h - 18, page_w, 18, fill=1, stroke=0)
+            canvas_obj.setFillColor(colors.HexColor(sec_hex))
+            canvas_obj.rect(0, page_h - 22, page_w, 4, fill=1, stroke=0)
+        elif cover_variant == "academic":
+            canvas_obj.setFillColor(colors.HexColor(prim_hex))
+            canvas_obj.rect(0, page_h - 6, page_w, 6, fill=1, stroke=0)
+        # minimal & editorial keep clean unobstructed paper
 
     canvas_obj.restoreState()
 
@@ -144,32 +155,70 @@ def _sanitize_filename(name: str) -> str:
     """Sanitize title to produce a safe filesystem filename."""
     clean = re.sub(r'[\\/*?:"<>|]', "", name)
     clean = clean.strip().replace(" ", "_").lower()
-    return clean[:50] or "jarvis_doc"
+    return clean[:50] or "document"
 
 
-def _build_bento_grid(metrics: List[Dict[str, Any]], theme_cfg: Dict[str, Any], body_font: str, head_font: str) -> Table:
-    """Construct a 2x2 or 2xN Bento Grid metric callout panel.
+def _split_paragraphs(text: str) -> List[str]:
+    """Split multi-paragraph text cleanly while preserving single line breaks."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", raw) if b.strip()]
+    return blocks or [raw]
 
-    Args:
-        metrics: List of metric dicts with 'label' and 'value'.
-        theme_cfg: Active theme configuration.
-        body_font: Base body font name.
-        head_font: Bold heading font name.
 
-    Returns:
-        Table: Styled ReportLab Table representing the Bento Grid.
-    """
+def _format_inline_markdown(text: str, code_font: str = "Courier") -> str:
+    """Convert inline markdown (`code`, **bold**, *italic*) to safe ReportLab markup."""
+    s = str(text or "")
+    # Preserve simple intentional ReportLab tags / entities from callers (e.g., templates)
+    placeholders: Dict[str, str] = {}
+    for idx, pat in enumerate(
+        (r"</?(?:b|i|u|br/?)>", r"&(?:bull|nbsp|ndash|mdash|amp|lt|gt);")
+    ):
+        def _store(m: re.Match[str], p_idx: int = idx) -> str:
+            key = f"\x00TAG{p_idx}_{len(placeholders)}\x00"
+            placeholders[key] = m.group(0)
+            return key
+        s = re.sub(pat, _store, s, flags=re.IGNORECASE)
+
+    s = html.escape(s, quote=False)
+    s = re.sub(r"`([^`]+)`", lambda m: f'<font name="{code_font}">{m.group(1)}</font>', s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", s)
+
+    for key, orig in placeholders.items():
+        s = s.replace(key, orig)
+    return s
+
+
+def _pick_font(text: str, default_font: str, dev_font: str, dev_registered: bool) -> str:
+    """Select Devanagari font when needed, otherwise use the theme/preset font."""
+    if dev_registered and contains_devanagari(text):
+        return dev_font
+    return default_font
+
+
+def _build_bento_grid(
+    metrics: List[Dict[str, Any]],
+    theme_cfg: Dict[str, Any],
+    body_font: str,
+    head_font: str,
+    usable_width: float = 492.0,
+    hero: bool = False,
+) -> Table:
+    """Construct a 2-column Bento Grid metric callout panel."""
     bento_cfg = theme_cfg.get("bento", {})
     card_bg = colors.HexColor(bento_cfg.get("card_bg", theme_cfg.get("card_bg", "#F8FAFC")))
     border_col = colors.HexColor(bento_cfg.get("border_color", theme_cfg.get("primary_color", "#1E40AF")))
     metric_col = colors.HexColor(bento_cfg.get("metric_color", theme_cfg.get("primary_color", "#1E40AF")))
     label_col = colors.HexColor(bento_cfg.get("label_color", theme_cfg.get("subtitle_color", "#64748B")))
 
+    val_size = 22 if hero else 19
     metric_style = ParagraphStyle(
         name="BentoMetric",
         fontName=head_font,
-        fontSize=20,
-        leading=24,
+        fontSize=val_size,
+        leading=val_size + 5,
         textColor=metric_col,
         alignment=0,
     )
@@ -189,23 +238,20 @@ def _build_bento_grid(metrics: List[Dict[str, Any]], theme_cfg: Dict[str, Any], 
             lbl = str(item.get("label", item.get("title", item.get("key", "Metric"))))
         else:
             val = str(item)
-            lbl = "Metric" 
+            lbl = "Metric"
 
-        # Handle Devanagari in metric labels
         c_val_font = theme_cfg.get("devanagari_bold_font", head_font) if contains_devanagari(val) else head_font
         c_lbl_font = theme_cfg.get("devanagari_font", body_font) if contains_devanagari(lbl) else body_font
 
         v_style = ParagraphStyle("BMVal", parent=metric_style, fontName=c_val_font)
         l_style = ParagraphStyle("BMLbl", parent=label_style, fontName=c_lbl_font)
 
-        cell_flowables = [
+        card_cells.append([
             Paragraph(f"<b>{val}</b>", v_style),
             Spacer(1, 3),
             Paragraph(lbl, l_style),
-        ]
-        card_cells.append(cell_flowables)
+        ])
 
-    # Arrange into 2 columns
     grid_rows: List[List[Any]] = []
     for i in range(0, len(card_cells), 2):
         row = [card_cells[i]]
@@ -215,14 +261,15 @@ def _build_bento_grid(metrics: List[Dict[str, Any]], theme_cfg: Dict[str, Any], 
             row.append("")
         grid_rows.append(row)
 
-    table = Table(grid_rows, colWidths=[246, 246])
+    col_w = usable_width / 2.0
+    table = Table(grid_rows, colWidths=[col_w, col_w])
     table.setStyle(
         TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), card_bg),
             ("BOX", (0, 0), (-1, -1), 1.2, border_col),
-            ("INNERGRID", (0, 0), (-1, -1), 1, colors.HexColor(theme_cfg.get("border_color", "#CBD5E1"))),
-            ("TOPPADDING", (0, 0), (-1, -1), 10),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+            ("INNERGRID", (0, 0), (-1, -1), 0.75, colors.HexColor(theme_cfg.get("border_color", "#CBD5E1"))),
+            ("TOPPADDING", (0, 0), (-1, -1), 12 if hero else 10),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 12 if hero else 10),
             ("LEFTPADDING", (0, 0), (-1, -1), 12),
             ("RIGHTPADDING", (0, 0), (-1, -1), 12),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -231,10 +278,117 @@ def _build_bento_grid(metrics: List[Dict[str, Any]], theme_cfg: Dict[str, Any], 
     return table
 
 
+def _build_callout_box(
+    callout: Any,
+    theme_cfg: Dict[str, Any],
+    body_font: str,
+    head_font: str,
+    usable_width: float,
+    dev_registered: bool,
+) -> Table:
+    """Build a styled left-accent callout box for info, warning, tip, or example notes."""
+    if isinstance(callout, dict):
+        c_type = str(callout.get("type", "info")).strip().lower()
+        c_title = str(callout.get("title") or c_type.upper()).strip()
+        c_text = str(callout.get("text") or "").strip()
+    else:
+        c_type = "info"
+        c_title = "NOTE"
+        c_text = str(callout).strip()
+
+    accent_map = {
+        "warning": "#D97706",
+        "tip": theme_cfg.get("accent_color", "#0D9488"),
+        "example": theme_cfg.get("secondary_color", "#3B82F6"),
+        "info": theme_cfg.get("primary_color", "#1E40AF"),
+    }
+    stripe_col = colors.HexColor(accent_map.get(c_type, theme_cfg.get("primary_color", "#1E40AF")))
+    bg_col = colors.HexColor(theme_cfg.get("card_bg", "#F8FAFC"))
+    border_col = colors.HexColor(theme_cfg.get("border_color", "#CBD5E1"))
+    text_col = colors.HexColor(theme_cfg.get("text_color", "#1E293B"))
+
+    t_font = _pick_font(c_title, head_font, theme_cfg.get("devanagari_bold_font", head_font), dev_registered)
+    b_font = _pick_font(c_text, body_font, theme_cfg.get("devanagari_font", body_font), dev_registered)
+
+    title_p = Paragraph(
+        f"<b>{html.escape(c_title)}</b>",
+        ParagraphStyle("CalloutTitle", fontName=t_font, fontSize=10, leading=13, textColor=stripe_col),
+    )
+    body_p = Paragraph(
+        html.escape(c_text).replace("\n", "<br/>"),
+        ParagraphStyle("CalloutBody", fontName=b_font, fontSize=10, leading=14, textColor=text_col),
+    )
+
+    tbl = Table([[title_p], [body_p]], colWidths=[usable_width])
+    tbl.setStyle(
+        TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), bg_col),
+            ("LINEBEFORE", (0, 0), (0, -1), 3.5, stripe_col),
+            ("BOX", (0, 0), (-1, -1), 0.5, border_col),
+            ("TOPPADDING", (0, 0), (-1, 0), 8),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
+            ("TOPPADDING", (0, 1), (-1, 1), 2),
+            ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+            ("LEFTPADDING", (0, 0), (-1, -1), 12),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ])
+    )
+    return tbl
+
+
+def _build_code_box(
+    code_obj: Any,
+    theme_cfg: Dict[str, Any],
+    usable_width: float,
+) -> Table:
+    """Build a shaded monospace code block."""
+    if isinstance(code_obj, dict):
+        lang = str(code_obj.get("language") or "code").strip()
+        content = str(code_obj.get("content") or "").rstrip()
+    else:
+        lang = "code"
+        content = str(code_obj or "").rstrip()
+
+    code_font = theme_cfg.get("code_font", "Courier")
+    bg_col = colors.HexColor(theme_cfg.get("card_bg", "#F8FAFC"))
+    border_col = colors.HexColor(theme_cfg.get("border_color", "#CBD5E1"))
+    text_col = colors.HexColor(theme_cfg.get("text_color", "#1E293B"))
+    sub_col = colors.HexColor(theme_cfg.get("subtitle_color", "#64748B"))
+
+    lang_p = Paragraph(
+        f"<b>{html.escape(lang.upper())}</b>",
+        ParagraphStyle("CodeLang", fontName=theme_cfg.get("heading_font", "Helvetica-Bold"), fontSize=8, leading=10, textColor=sub_col),
+    )
+    code_style = ParagraphStyle(
+        "CodePre",
+        fontName=code_font,
+        fontSize=8.5,
+        leading=11.5,
+        textColor=text_col,
+    )
+    pre = Preformatted(content, code_style)
+
+    tbl = Table([[lang_p], [pre]], colWidths=[usable_width])
+    tbl.setStyle(
+        TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), bg_col),
+            ("BOX", (0, 0), (-1, -1), 0.75, border_col),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.5, border_col),
+            ("TOPPADDING", (0, 0), (-1, 0), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
+            ("TOPPADDING", (0, 1), (-1, 1), 7),
+            ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ])
+    )
+    return tbl
+
+
 def make_pdf(
     title: str,
     sections: List[Dict[str, Any]],
-    theme: str = "clean_light",
+    theme: Any = "clean_light",
     out_dir: str = "workspace",
     subtitle: Optional[str] = None,
     auto_open: bool = True,
@@ -242,39 +396,34 @@ def make_pdf(
     header_text: Optional[str] = None,
     footer_text: Optional[str] = None,
     author: Optional[str] = None,
+    doc_type: Optional[str] = None,
+    cover_variant: Optional[str] = None,
+    branding: bool = False,
 ) -> str:
-    """Build a themed, Claude-quality PDF document using ReportLab Platypus.
-
-    Args:
-        title: Title of the document.
-        sections: List of section dictionaries. Each can include:
-            - 'heading' (str): Section title.
-            - 'text' (str): Narrative body paragraph.
-            - 'bullets' (list[str]): Bullet points.
-            - 'metrics' (list[dict], optional): Bento grid metrics with 'label' and 'value'.
-            - 'table' (list[list[str]], optional): 2D list of table rows.
-            - 'chart' (dict, optional): Chart config with {'kind', 'labels', 'values', 'title'}.
-            - 'page_break_after' (bool, optional): Force page break after section.
-        theme: Theme name ('clean_light', 'dark_pro', 'colourful').
-        out_dir: Output directory.
-        subtitle: Optional subtitle for executive cover page.
-        auto_open: If True, opens the generated PDF in the default Windows viewer.
-        cover_page: Whether to include an executive cover page (default: True).
-        header_text: Optional running header text.
-        footer_text: Optional running footer text.
-
-    Returns:
-        str: Absolute filesystem path to the created PDF document.
-    """
+    """Build a themed, layout-adaptive PDF document using ReportLab Platypus."""
     try:
-        # Register TrueType Devanagari font (Noto Sans Devanagari)
+        theme_cfg = resolve_theme_and_typography(theme, doc_type=doc_type)
+        dev_registered = "NotoSansDevanagari" in (
+            theme_cfg.get("devanagari_font", ""),
+            "NotoSansDevanagari",
+        )
+        # Ensure fonts registered
+        from creator.themes import register_devanagari_fonts
         dev_registered = register_devanagari_fonts()
 
-        theme_cfg = get_theme(theme)
-        doc_author = (author or "").strip() or "Project JARVIS"
-        norm_dir_lower = str(out_dir).replace("\\", "/").lower()
-        if norm_dir_lower == "desktop" or norm_dir_lower.startswith("desktop/") or "desktop" in norm_dir_lower:
+        doc_spec = get_document_type_spec(doc_type)
+        effective_cover_variant = (cover_variant or doc_spec.get("cover_variant") or "executive").strip().lower()
+
+        clean_author = (author or "").strip()
+        if branding and not clean_author:
+            clean_author = "Project JARVIS"
+
+        norm_dir_lower = str(out_dir).replace("\\", "/").strip("/").lower()
+        out_parts = Path(str(out_dir)).parts
+        if ".." not in out_parts and (norm_dir_lower in ("desktop", "~/desktop")):
             target_dir = Path.home() / "Desktop"
+        elif ".." not in out_parts and norm_dir_lower.startswith("desktop/"):
+            target_dir = Path.home().joinpath("Desktop", *out_parts[1:])
         else:
             target_dir = Path(out_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -282,63 +431,72 @@ def make_pdf(
         safe_name = _sanitize_filename(title)
         out_path = target_dir / f"{safe_name}_{theme_cfg['name']}.pdf"
 
-        # Initialize document template
-        margin_pt = theme_cfg["spacing"]["margin"]
+        margin_pt = float(theme_cfg["spacing"]["margin"])
+        usable_width = 612.0 - (2.0 * margin_pt)
+
         doc = SimpleDocTemplate(
             str(out_path),
             pagesize=letter,
             leftMargin=margin_pt,
             rightMargin=margin_pt,
             topMargin=margin_pt,
-            bottomMargin=margin_pt + 15,
+            bottomMargin=margin_pt + 14,
         )
 
-        # Style palette setup
         styles = getSampleStyleSheet()
         primary_col = colors.HexColor(theme_cfg["primary_color"])
         secondary_col = colors.HexColor(theme_cfg["secondary_color"])
         text_col = colors.HexColor(theme_cfg["text_color"])
-        accent_col = colors.HexColor(theme_cfg["accent_color"])
         card_bg_col = colors.HexColor(theme_cfg["card_bg"])
         border_col = colors.HexColor(theme_cfg["border_color"])
         sub_col = colors.HexColor(theme_cfg.get("subtitle_color", "#64748B"))
 
-        # Check title script
         is_title_dev = contains_devanagari(title)
-        head_font = theme_cfg.get("devanagari_bold_font", "NotoSansDevanagari-Bold") if (is_title_dev and dev_registered) else theme_cfg.get("heading_font", "Helvetica-Bold")
-        body_font = theme_cfg.get("devanagari_font", "NotoSansDevanagari") if (is_title_dev and dev_registered) else theme_cfg.get("body_font", "Helvetica")
+        head_font = (
+            theme_cfg.get("devanagari_bold_font", "NotoSansDevanagari-Bold")
+            if (is_title_dev and dev_registered)
+            else theme_cfg.get("heading_font", "Helvetica-Bold")
+        )
+        body_font = (
+            theme_cfg.get("devanagari_font", "NotoSansDevanagari")
+            if (is_title_dev and dev_registered)
+            else theme_cfg.get("body_font", "Helvetica")
+        )
+        dev_font = theme_cfg.get("devanagari_font", "NotoSansDevanagari")
+        dev_bold = theme_cfg.get("devanagari_bold_font", "NotoSansDevanagari-Bold")
 
-        # Custom paragraph styles
+        spacing_cfg = theme_cfg["spacing"]
         cover_title_style = ParagraphStyle(
             name="CoverTitle",
             parent=styles["Title"],
             fontName=head_font,
-            fontSize=theme_cfg["spacing"]["title_size"],
-            leading=theme_cfg["spacing"]["title_size"] + 8,
-            textColor=primary_col,
-            alignment=0,
-            spaceAfter=12,
+            fontSize=spacing_cfg["title_size"],
+            leading=spacing_cfg["title_size"] + 7,
+            textColor=colors.white if effective_cover_variant == "showcase" else primary_col,
+            alignment=1 if effective_cover_variant == "academic" else 0,
+            spaceAfter=10,
         )
 
         cover_sub_style = ParagraphStyle(
             name="CoverSubtitle",
             parent=styles["Normal"],
             fontName=body_font,
-            fontSize=13,
-            leading=18,
-            textColor=sub_col,
-            spaceAfter=30,
+            fontSize=12.5,
+            leading=17,
+            textColor=colors.HexColor("#E2E8F0") if effective_cover_variant == "showcase" else sub_col,
+            alignment=1 if effective_cover_variant == "academic" else 0,
+            spaceAfter=24,
         )
 
         heading_style = ParagraphStyle(
             name="SectionHeading",
             parent=styles["Heading1"],
             fontName=head_font,
-            fontSize=theme_cfg["spacing"]["heading_size"],
-            leading=theme_cfg["spacing"]["heading_size"] + 6,
+            fontSize=spacing_cfg["heading_size"],
+            leading=spacing_cfg["heading_size"] + 6,
             textColor=primary_col,
-            spaceBefore=16,
-            spaceAfter=8,
+            spaceBefore=14,
+            spaceAfter=6,
             keepWithNext=True,
         )
 
@@ -346,22 +504,22 @@ def make_pdf(
             name="SectionBody",
             parent=styles["Normal"],
             fontName=body_font,
-            fontSize=theme_cfg["spacing"]["body_size"],
-            leading=theme_cfg["spacing"]["line_spacing"],
+            fontSize=spacing_cfg["body_size"],
+            leading=spacing_cfg["line_spacing"],
             textColor=text_col,
-            spaceAfter=8,
+            spaceAfter=spacing_cfg.get("paragraph_space", 8),
         )
 
         bullet_style = ParagraphStyle(
             name="SectionBullet",
             parent=styles["Normal"],
             fontName=body_font,
-            fontSize=theme_cfg["spacing"]["bullet_size"],
-            leading=theme_cfg["spacing"]["bullet_size"] + 5,
+            fontSize=spacing_cfg["bullet_size"],
+            leading=spacing_cfg["bullet_size"] + 4.5,
             textColor=text_col,
-            leftIndent=15,
-            firstLineIndent=-10,
-            spaceAfter=4,
+            leftIndent=14,
+            firstLineIndent=-9,
+            spaceAfter=3.5,
         )
 
         table_cell_style = ParagraphStyle(
@@ -378,7 +536,7 @@ def make_pdf(
             parent=styles["Normal"],
             fontName=head_font,
             fontSize=10,
-            leading=14,
+            leading=13.5,
             textColor=colors.HexColor(theme_cfg["table_header_text"]),
         )
 
@@ -386,7 +544,7 @@ def make_pdf(
             name="MetaLabel",
             parent=styles["Normal"],
             fontName=head_font,
-            fontSize=9,
+            fontSize=8.5,
             leading=12,
             textColor=sub_col,
         )
@@ -394,7 +552,7 @@ def make_pdf(
             name="MetaVal",
             parent=styles["Normal"],
             fontName=body_font,
-            fontSize=10,
+            fontSize=9.5,
             leading=13,
             textColor=text_col,
         )
@@ -402,148 +560,221 @@ def make_pdf(
         story: List[Any] = []
 
         # -------------------------------------------------------------
-        # 1. Executive Cover Page (Optional)
+        # 1. Cover Page Variants (Optional)
         # -------------------------------------------------------------
         if cover_page:
-            story.append(Spacer(1, 90))
+            if effective_cover_variant == "academic":
+                story.append(Spacer(1, 120))
+                story.append(Paragraph(title, cover_title_style))
+                if subtitle:
+                    sf = _pick_font(subtitle, body_font, dev_font, dev_registered)
+                    story.append(Paragraph(subtitle, ParagraphStyle("AcSub", parent=cover_sub_style, fontName=sf)))
+                if clean_author:
+                    story.append(Spacer(1, 14))
+                    story.append(Paragraph(
+                        clean_author,
+                        ParagraphStyle("AcAuth", fontName=head_font, fontSize=11.5, leading=15, textColor=text_col, alignment=1),
+                    ))
+                story.append(Spacer(1, 24))
+                story.append(HRFlowable(width="45%", thickness=1.5, color=primary_col, hAlign="CENTER", spaceBefore=8, spaceAfter=20))
+                story.append(PageBreak())
 
-            # Title
-            story.append(Paragraph(title, cover_title_style))
+            elif effective_cover_variant == "minimal":
+                story.append(Spacer(1, 80))
+                story.append(Paragraph(title, cover_title_style))
+                if subtitle:
+                    sf = _pick_font(subtitle, body_font, dev_font, dev_registered)
+                    story.append(Paragraph(subtitle, ParagraphStyle("MinSub", parent=cover_sub_style, fontName=sf)))
+                if clean_author:
+                    story.append(Paragraph(clean_author, ParagraphStyle("MinAuth", fontName=body_font, fontSize=10.5, leading=14, textColor=sub_col, spaceAfter=12)))
+                story.append(HRFlowable(width="100%", thickness=1.0, color=border_col, spaceBefore=6, spaceAfter=20))
+                story.append(PageBreak())
 
-            # Subtitle
-            if subtitle:
-                sub_font = theme_cfg.get("devanagari_font", body_font) if (contains_devanagari(subtitle) and dev_registered) else body_font
-                story.append(Paragraph(subtitle, ParagraphStyle("ExecSub", parent=cover_sub_style, fontName=sub_font)))
+            elif effective_cover_variant == "editorial":
+                story.append(Spacer(1, 95))
+                if clean_author:
+                    story.append(Paragraph(
+                        clean_author.upper(),
+                        ParagraphStyle("EdBy", fontName=head_font, fontSize=9.5, leading=13, textColor=secondary_col, spaceAfter=10),
+                    ))
+                story.append(Paragraph(title, cover_title_style))
+                if subtitle:
+                    sf = _pick_font(subtitle, body_font, dev_font, dev_registered)
+                    story.append(Paragraph(subtitle, ParagraphStyle("EdSub", parent=cover_sub_style, fontName=sf)))
+                story.append(HRFlowable(width="30%", thickness=2.5, color=primary_col, hAlign="LEFT", spaceBefore=6, spaceAfter=24))
+                story.append(PageBreak())
 
-            story.append(
-                HRFlowable(
-                    width="100%",
-                    thickness=3,
-                    color=secondary_col,
-                    spaceBefore=5,
-                    spaceAfter=35,
-                )
-            )
+            elif effective_cover_variant == "showcase":
+                story.append(Spacer(1, 35))
+                story.append(Paragraph(title, cover_title_style))
+                if subtitle:
+                    sf = _pick_font(subtitle, body_font, dev_font, dev_registered)
+                    story.append(Paragraph(subtitle, ParagraphStyle("ShSub", parent=cover_sub_style, fontName=sf)))
+                story.append(Spacer(1, 130))
+                if clean_author:
+                    story.append(Paragraph(
+                        f"Prepared by {clean_author}",
+                        ParagraphStyle("ShAuth", fontName=body_font, fontSize=11, leading=15, textColor=text_col),
+                    ))
+                story.append(PageBreak())
 
-            # Executive Metadata Card
-            if author:
-                meta_table_data = [
-                    [
+            else:  # "executive"
+                story.append(Spacer(1, 85))
+                story.append(Paragraph(title, cover_title_style))
+                if subtitle:
+                    sf = _pick_font(subtitle, body_font, dev_font, dev_registered)
+                    story.append(Paragraph(subtitle, ParagraphStyle("ExecSub", parent=cover_sub_style, fontName=sf)))
+
+                story.append(HRFlowable(width="100%", thickness=2.5, color=secondary_col, spaceBefore=4, spaceAfter=28))
+
+                if clean_author:
+                    meta_table_data = [[
                         Paragraph("<b>FORMAT:</b>", meta_label_style),
                         Paragraph("Generated PDF", meta_value_style),
                         Paragraph("<b>AUTHOR:</b>", meta_label_style),
-                        Paragraph(doc_author, meta_value_style),
-                    ],
-                ]
-            else:
-                meta_table_data = [
-                    [
+                        Paragraph(clean_author, meta_value_style),
+                    ]]
+                else:
+                    meta_table_data = [[
                         Paragraph("<b>FORMAT:</b>", meta_label_style),
                         Paragraph("Generated PDF", meta_value_style),
                         Paragraph("<b>STYLE:</b>", meta_label_style),
                         Paragraph(theme_cfg["name"].replace("_", " ").title(), meta_value_style),
-                    ],
-                ]
-            meta_table = Table(meta_table_data, colWidths=[85, 165, 65, 175])
-            meta_table.setStyle(
-                TableStyle([
-                    ("BACKGROUND", (0, 0), (-1, -1), card_bg_col),
-                    ("BOX", (0, 0), (-1, -1), 1.2, border_col),
-                    ("INNERGRID", (0, 0), (-1, -1), 0.5, border_col),
-                    ("TOPPADDING", (0, 0), (-1, -1), 9),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ])
-            )
-            story.append(meta_table)
-            story.append(Spacer(1, 140))
+                    ]]
 
-            story.append(
-                HRFlowable(
-                    width="100%",
-                    thickness=1,
-                    color=border_col,
-                    spaceBefore=10,
-                    spaceAfter=15,
+                col_w = [75, usable_width * 0.34, 65, usable_width - 140 - usable_width * 0.34]
+                meta_table = Table(meta_table_data, colWidths=col_w)
+                meta_table.setStyle(
+                    TableStyle([
+                        ("BACKGROUND", (0, 0), (-1, -1), card_bg_col),
+                        ("BOX", (0, 0), (-1, -1), 1.0, border_col),
+                        ("INNERGRID", (0, 0), (-1, -1), 0.5, border_col),
+                        ("TOPPADDING", (0, 0), (-1, -1), 9),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 11),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 11),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ])
                 )
-            )
-            story.append(PageBreak())
+                story.append(meta_table)
+                story.append(Spacer(1, 130))
+                story.append(HRFlowable(width="100%", thickness=0.75, color=border_col, spaceBefore=10, spaceAfter=15))
+                story.append(PageBreak())
         else:
-            # Inline header for single-page or cover-free documents
-            story.append(Spacer(1, 10))
+            story.append(Spacer(1, 6))
             story.append(Paragraph(title, cover_title_style))
             if subtitle:
-                sub_font = theme_cfg.get("devanagari_font", body_font) if (contains_devanagari(subtitle) and dev_registered) else body_font
-                story.append(Paragraph(subtitle, ParagraphStyle("ExecSub", parent=cover_sub_style, fontName=sub_font)))
-            story.append(HRFlowable(width="100%", thickness=2, color=secondary_col, spaceBefore=4, spaceAfter=18))
+                sf = _pick_font(subtitle, body_font, dev_font, dev_registered)
+                story.append(Paragraph(subtitle, ParagraphStyle("InlineSub", parent=cover_sub_style, fontName=sf, spaceAfter=10)))
+            story.append(HRFlowable(width="100%", thickness=1.5, color=secondary_col, spaceBefore=2, spaceAfter=14))
 
         # -------------------------------------------------------------
-        # 2. Content Sections
+        # 2. Layout-Aware Content Sections
         # -------------------------------------------------------------
-        for idx, sec in enumerate(sections):
+        layout_engine = LayoutEngine()
+        planned_sections = layout_engine.plan_document_layouts(sections, doc_type=doc_type or "business_report")
+
+        for idx, sec in enumerate(planned_sections):
+            layout = sec.get("layout", "standard")
             heading = sec.get("heading")
             if heading:
-                h_font = theme_cfg.get("devanagari_bold_font", head_font) if (contains_devanagari(heading) and dev_registered) else head_font
+                h_font = _pick_font(heading, head_font, dev_bold, dev_registered)
                 cur_h_style = ParagraphStyle("SecH", parent=heading_style, fontName=h_font)
                 story.append(Paragraph(heading, cur_h_style))
-                story.append(
-                    HRFlowable(
-                        width="100%",
-                        thickness=0.75,
-                        color=secondary_col,
-                        spaceBefore=2,
-                        spaceAfter=8,
+                story.append(HRFlowable(width="100%", thickness=0.6, color=secondary_col, spaceBefore=1, spaceAfter=7))
+
+            def _emit_prose() -> None:
+                body_text = sec.get("text")
+                if not body_text:
+                    return
+                code_font = theme_cfg.get("code_font", "Courier")
+                for para_block in _split_paragraphs(body_text):
+                    b_font = _pick_font(para_block, body_font, dev_font, dev_registered)
+                    cur_b_style = ParagraphStyle("SecB", parent=body_style, fontName=b_font)
+                    formatted = _format_inline_markdown(para_block, code_font=code_font).replace("\n", "<br/>")
+                    story.append(Paragraph(formatted, cur_b_style))
+
+            def _emit_metrics(hero: bool = False) -> None:
+                metrics = sec.get("metrics") or sec.get("bento_cards")
+                if metrics and isinstance(metrics, list):
+                    story.append(Spacer(1, 4))
+                    bento_tbl = _build_bento_grid(
+                        metrics,
+                        theme_cfg,
+                        body_font,
+                        head_font,
+                        usable_width=usable_width,
+                        hero=hero,
                     )
-                )
+                    story.append(bento_tbl)
+                    story.append(Spacer(1, 8))
 
-            body_text = sec.get("text")
-            if body_text:
-                b_font = theme_cfg.get("devanagari_font", body_font) if (contains_devanagari(body_text) and dev_registered) else body_font
-                cur_b_style = ParagraphStyle("SecB", parent=body_style, fontName=b_font)
-                story.append(Paragraph(body_text, cur_b_style))
+            def _emit_bullets(two_col: bool = False) -> None:
+                bullets = sec.get("bullets", [])
+                if isinstance(bullets, str):
+                    bullets = [b.strip("-*• 0123456789.") for b in bullets.splitlines() if b.strip()]
+                if not bullets or not isinstance(bullets, (list, tuple)):
+                    return
 
-            # Bento Grid Metric Callout Cards
-            metrics = sec.get("metrics") or sec.get("bento_cards")
-            if metrics and isinstance(metrics, list):
-                story.append(Spacer(1, 4))
-                bento_tbl = _build_bento_grid(metrics, theme_cfg, body_font, head_font)
-                story.append(bento_tbl)
-                story.append(Spacer(1, 8))
+                code_font = theme_cfg.get("code_font", "Courier")
+                if two_col and len(bullets) >= 4:
+                    cell_items: List[Paragraph] = []
+                    for bullet in bullets:
+                        b_str = str(bullet)
+                        b_font = _pick_font(b_str, body_font, dev_font, dev_registered)
+                        c_style = ParagraphStyle("ColBl", parent=bullet_style, fontName=b_font, leftIndent=8, firstLineIndent=-8, spaceAfter=2)
+                        cell_items.append(Paragraph(f"&bull;&nbsp;{_format_inline_markdown(b_str, code_font=code_font)}", c_style))
+                    rows: List[List[Any]] = []
+                    for i in range(0, len(cell_items), 2):
+                        rows.append([cell_items[i], cell_items[i + 1] if i + 1 < len(cell_items) else ""])
+                    col_w = usable_width / 2.0
+                    b_tbl = Table(rows, colWidths=[col_w, col_w])
+                    b_tbl.setStyle(
+                        TableStyle([
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("TOPPADDING", (0, 0), (-1, -1), 3),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                            ("LINEBEFORE", (1, 0), (1, -1), 0.4, border_col),
+                        ])
+                    )
+                    story.append(b_tbl)
+                    story.append(Spacer(1, 8))
+                else:
+                    for bullet in bullets:
+                        bullet_str = str(bullet)
+                        b_font = _pick_font(bullet_str, body_font, dev_font, dev_registered)
+                        cur_bl_style = ParagraphStyle("SecBl", parent=bullet_style, fontName=b_font)
+                        story.append(Paragraph(f"&bull; &nbsp; {_format_inline_markdown(bullet_str, code_font=code_font)}", cur_bl_style))
+                    story.append(Spacer(1, 6))
 
-            bullets = sec.get("bullets", [])
-            if isinstance(bullets, str):
-                bullets = [b.strip("-*• 0123456789.") for b in bullets.splitlines() if b.strip()]
-            if bullets and isinstance(bullets, (list, tuple)):
-                for bullet in bullets:
-                    bullet_str = str(bullet)
-                    bullet_font = theme_cfg.get("devanagari_font", body_font) if (contains_devanagari(bullet_str) and dev_registered) else body_font
-                    cur_bl_style = ParagraphStyle("SecBl", parent=bullet_style, fontName=bullet_font)
-                    bullet_text = f"&bull; &nbsp; {bullet_str}"
-                    story.append(Paragraph(bullet_text, cur_bl_style))
-                story.append(Spacer(1, 8))
-
-            table_data = sec.get("table")
-            if table_data and isinstance(table_data, (list, tuple)):
+            def _emit_table() -> None:
+                table_data = sec.get("table")
+                if not table_data or not isinstance(table_data, (list, tuple)):
+                    return
                 flowable_table_data = []
                 for row_idx, row in enumerate(table_data):
                     styled_row = []
                     row_cells = row if isinstance(row, (list, tuple)) else [row]
                     for cell in row_cells:
                         c_str = str(cell)
-                        c_font = theme_cfg.get("devanagari_font", body_font) if (contains_devanagari(c_str) and dev_registered) else body_font
                         if row_idx == 0:
-                            h_cell_font = theme_cfg.get("devanagari_bold_font", head_font) if (contains_devanagari(c_str) and dev_registered) else head_font
+                            h_cell_font = _pick_font(c_str, head_font, dev_bold, dev_registered)
                             c_style = ParagraphStyle("THC", parent=table_header_style, fontName=h_cell_font)
                             styled_row.append(Paragraph(c_str, c_style))
                         else:
+                            c_font = _pick_font(c_str, body_font, dev_font, dev_registered)
                             c_style = ParagraphStyle("TDC", parent=table_cell_style, fontName=c_font)
                             styled_row.append(Paragraph(c_str, c_style))
                     if styled_row:
                         flowable_table_data.append(styled_row)
 
-                tbl = Table(flowable_table_data, colWidths=None)
+                if not flowable_table_data:
+                    return
+                num_cols = max(len(r) for r in flowable_table_data)
+                col_widths = [usable_width / max(num_cols, 1)] * num_cols
+                tbl = Table(flowable_table_data, colWidths=col_widths)
                 tbl.setStyle(
                     TableStyle([
                         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(theme_cfg["table_header_bg"])),
@@ -553,7 +784,7 @@ def make_pdf(
                         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor(theme_cfg["card_bg"]), colors.HexColor(theme_cfg["table_row_alt"])]),
                         ("INNERGRID", (0, 0), (-1, -1), 0.5, border_col),
-                        ("BOX", (0, 0), (-1, -1), 1, border_col),
+                        ("BOX", (0, 0), (-1, -1), 0.9, border_col),
                         ("TOPPADDING", (0, 1), (-1, -1), 5),
                         ("BOTTOMPADDING", (0, 1), (-1, -1), 5),
                         ("LEFTPADDING", (0, 0), (-1, -1), 8),
@@ -562,65 +793,154 @@ def make_pdf(
                 )
                 story.append(Spacer(1, 6))
                 story.append(tbl)
-                story.append(Spacer(1, 12))
-
-            # Chart Embedding (Days 4 & 6 Deliverable)
-            chart_cfg = sec.get("chart")
-            chart_path = sec.get("chart_path") or sec.get("image_path")
-            if chart_cfg and isinstance(chart_cfg, dict):
-                try:
-                    if "labels" in chart_cfg and "values" in chart_cfg:
-                        from creator.charts import make_chart
-                        c_kind = chart_cfg.get("kind", chart_cfg.get("type", "bar"))
-                        c_labels = chart_cfg.get("labels", [])
-                        c_values = chart_cfg.get("values", [])
-                        c_title = chart_cfg.get("title", f"{heading} Chart")
-                        chart_path = make_chart(
-                            kind=c_kind,
-                            labels=c_labels,
-                            values=c_values,
-                            title=c_title,
-                            theme=theme,
-                            out_dir=out_dir,
-                        )
-                    else:
-                        c_type = chart_cfg.get("type", chart_cfg.get("kind", "bar"))
-                        c_data = chart_cfg.get("data", {})
-                        c_title = chart_cfg.get("title", f"{heading} Chart")
-                        chart_path = generate_chart(
-                            chart_type=c_type,
-                            data=c_data,
-                            title=c_title,
-                            theme=theme,
-                            out_dir=out_dir,
-                        )
-                except Exception as _c_err:
-                    logger.warning("Failed to render section chart in make_pdf: %s", _c_err)
-                    chart_path = None
-            elif chart_cfg and isinstance(chart_cfg, str) and os.path.exists(chart_cfg):
-                chart_path = chart_cfg
-
-            if chart_path and os.path.exists(chart_path):
-                try:
-                    c_img = RLImage(chart_path, width=440, height=230)
-                    c_img.hAlign = "CENTER"
-                    story.append(Spacer(1, 6))
-                    story.append(c_img)
-                    story.append(Spacer(1, 10))
-                except Exception:
-                    pass
-
-            if sec.get("page_break_after") and idx < len(sections) - 1:
-                story.append(PageBreak())
-            else:
                 story.append(Spacer(1, 10))
 
-        # Build document with custom canvas and executive background callback
+            def _emit_chart() -> None:
+                chart_cfg = sec.get("chart")
+                chart_path = sec.get("chart_path") or sec.get("image_path")
+                if chart_cfg and isinstance(chart_cfg, dict):
+                    try:
+                        if "labels" in chart_cfg and "values" in chart_cfg:
+                            from creator.charts import make_chart
+                            c_kind = chart_cfg.get("kind", chart_cfg.get("type", "bar"))
+                            c_labels = chart_cfg.get("labels", [])
+                            c_values = chart_cfg.get("values", [])
+                            c_title = chart_cfg.get("title", f"{heading or 'Chart'}")
+                            chart_path = make_chart(
+                                kind=c_kind,
+                                labels=c_labels,
+                                values=c_values,
+                                title=c_title,
+                                theme=theme_cfg["name"],
+                                out_dir=out_dir,
+                            )
+                        else:
+                            c_type = chart_cfg.get("type", chart_cfg.get("kind", "bar"))
+                            c_data = chart_cfg.get("data", {})
+                            c_title = chart_cfg.get("title", f"{heading or 'Chart'}")
+                            chart_path = generate_chart(
+                                chart_type=c_type,
+                                data=c_data,
+                                title=c_title,
+                                theme=theme_cfg["name"],
+                                out_dir=out_dir,
+                            )
+                    except Exception as _c_err:
+                        logger.warning("Failed to render section chart in make_pdf: %s", _c_err)
+                        chart_path = None
+                elif chart_cfg and isinstance(chart_cfg, str) and os.path.exists(chart_cfg):
+                    chart_path = chart_cfg
+
+                if chart_path and os.path.exists(chart_path):
+                    try:
+                        c_img = RLImage(chart_path, width=min(440, usable_width), height=230)
+                        c_img.hAlign = "CENTER"
+                        story.append(Spacer(1, 6))
+                        story.append(c_img)
+                        story.append(Spacer(1, 10))
+                    except Exception:
+                        pass
+
+            def _emit_callout() -> None:
+                callout_obj = sec.get("callout")
+                if callout_obj:
+                    story.append(Spacer(1, 4))
+                    story.append(_build_callout_box(callout_obj, theme_cfg, body_font, head_font, usable_width, dev_registered))
+                    story.append(Spacer(1, 8))
+
+            def _emit_code() -> None:
+                code_obj = sec.get("code")
+                if code_obj:
+                    story.append(Spacer(1, 4))
+                    story.append(_build_code_box(code_obj, theme_cfg, usable_width))
+                    story.append(Spacer(1, 8))
+
+            def _emit_citations() -> None:
+                citations = sec.get("citations")
+                if citations and isinstance(citations, list):
+                    cit_style = ParagraphStyle(
+                        name="CitNote",
+                        fontName=body_font,
+                        fontSize=8.5,
+                        leading=12,
+                        textColor=sub_col,
+                        spaceAfter=2,
+                    )
+                    story.append(Spacer(1, 4))
+                    for c_idx, cit in enumerate(citations, start=1):
+                        if isinstance(cit, dict):
+                            cid = cit.get("id", c_idx)
+                            ctext = str(cit.get("text", "")).strip()
+                            curl = str(cit.get("url", "")).strip()
+                            line = f"[{cid}] {html.escape(ctext)}" + (f" — {html.escape(curl)}" if curl else "")
+                        else:
+                            line = f"[{c_idx}] {html.escape(str(cit))}"
+                        c_font = _pick_font(line, body_font, dev_font, dev_registered)
+                        story.append(Paragraph(line, ParagraphStyle("CitItem", parent=cit_style, fontName=c_font)))
+                    story.append(Spacer(1, 4))
+
+            # Render elements in layout-specific order
+            if layout == "metrics_hero":
+                _emit_metrics(hero=True)
+                _emit_prose()
+                _emit_bullets()
+                _emit_callout()
+                _emit_code()
+                _emit_table()
+                _emit_chart()
+            elif layout == "data_focused":
+                _emit_prose()
+                _emit_table()
+                _emit_chart()
+                _emit_metrics()
+                _emit_bullets()
+                _emit_callout()
+                _emit_code()
+            elif layout == "code_focused":
+                _emit_prose()
+                _emit_code()
+                _emit_callout()
+                _emit_bullets()
+                _emit_metrics()
+                _emit_table()
+                _emit_chart()
+            elif layout == "callout_highlight":
+                _emit_callout()
+                _emit_prose()
+                _emit_bullets()
+                _emit_metrics()
+                _emit_table()
+                _emit_chart()
+                _emit_code()
+            elif layout == "multi_column":
+                _emit_prose()
+                _emit_bullets(two_col=True)
+                _emit_metrics()
+                _emit_callout()
+                _emit_code()
+                _emit_table()
+                _emit_chart()
+            else:  # standard or narrative
+                _emit_prose()
+                _emit_metrics()
+                _emit_bullets()
+                _emit_callout()
+                _emit_code()
+                _emit_table()
+                _emit_chart()
+
+            _emit_citations()
+
+            if sec.get("page_break_after") and idx < len(planned_sections) - 1:
+                story.append(PageBreak())
+            else:
+                story.append(Spacer(1, 8))
+
         def on_first(canv: canvas.Canvas, d: SimpleDocTemplate) -> None:
-            _draw_page_background(canv, d, theme_cfg, is_cover=cover_page)
+            _draw_page_background(canv, d, theme_cfg, is_cover=cover_page, cover_variant=effective_cover_variant)
 
         def on_later(canv: canvas.Canvas, d: SimpleDocTemplate) -> None:
-            _draw_page_background(canv, d, theme_cfg, is_cover=False)
+            _draw_page_background(canv, d, theme_cfg, is_cover=False, cover_variant=effective_cover_variant)
 
         doc.build(
             story,
@@ -634,13 +954,13 @@ def make_pdf(
                 cover_page=cover_page,
                 header_text=header_text,
                 footer_text=footer_text,
-                author=author,
+                author=clean_author,
+                branding=branding,
             ),
         )
 
         resolved_path = str(out_path.resolve())
 
-        # Auto-open feature (calls os.startfile on Windows)
         if auto_open:
             try:
                 if hasattr(os, "startfile"):
@@ -663,6 +983,7 @@ def _init_canvas(
     header_text: Optional[str] = None,
     footer_text: Optional[str] = None,
     author: Optional[str] = None,
+    branding: bool = False,
 ) -> NumberedCanvas:
     """Helper to initialize NumberedCanvas with document parameters."""
     canv = NumberedCanvas(*args, **kwargs)
@@ -671,8 +992,5 @@ def _init_canvas(
     setattr(canv, "_has_cover_page", cover_page)
     setattr(canv, "_header_text", header_text)
     setattr(canv, "_footer_text", footer_text)
-    return canv
-    canv = NumberedCanvas(*args, **kwargs)
-    setattr(canv, "_theme_cfg", theme_cfg)
-    setattr(canv, "_doc_title", doc_title)
+    setattr(canv, "_branding", branding)
     return canv

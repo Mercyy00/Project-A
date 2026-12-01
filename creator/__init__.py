@@ -1,15 +1,31 @@
 """JARVIS Document & Web Artifact Creator Module.
 
 Author: Document Engineer
-Role: Document Generation (PDF, Word, PowerPoint, Web Artifacts, Charts, Executive Reports, Templates)
+Role: Document Generation (PDF, Word, PowerPoint, Web Artifacts, Charts, Reports, Templates)
 """
 
 from creator.themes import (
     THEMES,
+    TYPOGRAPHY_PRESETS,
+    build_dynamic_theme,
     get_theme,
+    resolve_theme_and_typography,
     contains_devanagari,
     register_devanagari_fonts,
     register_all_fonts,
+)
+from creator.doc_types import (
+    DOCUMENT_TYPES,
+    classify_document_type,
+    get_document_type_spec,
+)
+from creator.layout_engine import LayoutEngine
+from creator.quality import (
+    FILLER_PHRASES,
+    check_section_diversity,
+    evaluate_document_quality,
+    filler_score,
+    flag_generic_content,
 )
 from creator.hello_docs import generate_hello_docs
 from creator.pdf_maker import make_pdf
@@ -75,10 +91,22 @@ from creator.tools import (
 
 __all__ = [
     "THEMES",
+    "TYPOGRAPHY_PRESETS",
+    "build_dynamic_theme",
     "get_theme",
+    "resolve_theme_and_typography",
     "contains_devanagari",
     "register_devanagari_fonts",
     "register_all_fonts",
+    "DOCUMENT_TYPES",
+    "classify_document_type",
+    "get_document_type_spec",
+    "LayoutEngine",
+    "FILLER_PHRASES",
+    "check_section_diversity",
+    "evaluate_document_quality",
+    "filler_score",
+    "flag_generic_content",
     "generate_hello_docs",
     "make_pdf",
     "make_docx",
