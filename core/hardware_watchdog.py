@@ -13,7 +13,7 @@ Monitors hardware telemetry and scheduled events in background:
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 from pathlib import Path
@@ -132,6 +132,7 @@ class HardwareWatchdog:
 
     def check_cpu_and_ram(self) -> Optional[Dict[str, Any]]:
         """Checks system CPU and RAM loads."""
+        last_alert: Optional[Dict[str, Any]] = None
         try:
             cpu = psutil.cpu_percent(interval=None)
             ram = psutil.virtual_memory().percent
@@ -141,7 +142,7 @@ class HardwareWatchdog:
                 if not self._should_debounce(key):
                     title = f"High CPU Load ({cpu}%)"
                     msg = f"Processor utilization has reached {cpu}%. Multiple heavy background tasks may be active."
-                    return JarvisScheduler.get_instance().dispatch_alert(
+                    last_alert = JarvisScheduler.get_instance().dispatch_alert(
                         title=title, message=msg, level="info", category="hardware"
                     )
 
@@ -150,30 +151,33 @@ class HardwareWatchdog:
                 if not self._should_debounce(key):
                     title = f"High Memory Usage ({ram}%)"
                     msg = f"System RAM usage is at {ram}%. Consider closing inactive applications."
-                    return JarvisScheduler.get_instance().dispatch_alert(
+                    last_alert = JarvisScheduler.get_instance().dispatch_alert(
                         title=title, message=msg, level="info", category="hardware"
                     )
         except Exception as exc:
             logger.debug("Watchdog CPU/RAM inspection error: %s", exc)
-        return None
+        return last_alert
 
     def check_upcoming_meetings(self) -> List[Dict[str, Any]]:
         """Checks for meetings or scheduled reminders occurring in the next 10 minutes."""
         alerts: List[Dict[str, Any]] = []
-        now = datetime.now()
+        now = datetime.now(tz=timezone.utc)
 
         # 1. Check reminders from messaging/reminders.py
         try:
             from messaging.reminders import load_reminders
             reminders = load_reminders()
             for r in reminders:
-                if r.get("status") == "sent":
+                if r.get("completed", False) or r.get("status") == "sent":
                     continue
-                rem_dt_str = r.get("remind_at")
-                if not rem_dt_str:
+                due_val = r.get("due_timestamp")
+                if due_val is None:
                     continue
                 try:
-                    rem_dt = datetime.fromisoformat(rem_dt_str)
+                    if isinstance(due_val, (int, float)):
+                        rem_dt = datetime.fromtimestamp(float(due_val), tz=timezone.utc)
+                    else:
+                        rem_dt = datetime.fromisoformat(str(due_val)).astimezone(timezone.utc)
                     diff = (rem_dt - now).total_seconds()
                     # If within meeting window (0 to 10 minutes)
                     if 0 <= diff <= (self.meeting_window_minutes * 60):
@@ -181,8 +185,9 @@ class HardwareWatchdog:
                         if not self._should_debounce(key):
                             mins = max(1, int(diff // 60))
                             text = r.get("text", "Upcoming Event")
+                            display_time = r.get("display_time") or rem_dt.astimezone().strftime("%H:%M")
                             title = f"Meeting in {mins} minutes"
-                            msg = f"Upcoming reminder: {text} (scheduled for {rem_dt.strftime('%H:%M')})."
+                            msg = f"Upcoming reminder: {text} (scheduled for {display_time})."
                             alert = JarvisScheduler.get_instance().dispatch_alert(
                                 title=title, message=msg, level="urgent", category="reminder"
                             )
@@ -201,7 +206,7 @@ class HardwareWatchdog:
                 if not start_iso:
                     continue
                 try:
-                    ev_dt = datetime.fromisoformat(start_iso)
+                    ev_dt = datetime.fromisoformat(start_iso).astimezone(timezone.utc)
                     diff = (ev_dt - now).total_seconds()
                     if 0 <= diff <= (self.meeting_window_minutes * 60):
                         ev_id = ev.get("id", ev.get("summary", "meeting"))

@@ -891,6 +891,13 @@ class ListDirectoryTool(BaseTool):
                 )
 
             resolved_path = os.path.abspath(directory_path)
+            if not is_path_safe(directory_path) and not is_path_safe(resolved_path):
+                return ToolResult(
+                    success=False,
+                    data=None,
+                    message=f"Permission Denied: Access to '{directory_path}' is not allowed."
+                )
+
             if not os.path.exists(resolved_path):
                 return ToolResult(
                     success=False,
@@ -1155,7 +1162,8 @@ class OpenSettingsPageTool(BaseTool):
                 try:
                     os.startfile(uri)
                 except Exception:
-                    subprocess.Popen(["cmd.exe", "/c", "start", uri], shell=True)
+                    cmd_str = subprocess.list2cmdline(["cmd.exe", "/c", "start", "", uri])
+                    subprocess.Popen(cmd_str, shell=True)
             else:
                 subprocess.Popen(["xdg-open", uri])
 

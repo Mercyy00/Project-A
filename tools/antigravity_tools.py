@@ -24,13 +24,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from tools.base import BaseTool, ToolResult
+from tools.safety import is_path_safe
 
 logger = logging.getLogger(__name__)
 
 try:
     import pyautogui
     pyautogui.PAUSE = 0.1
-    pyautogui.FAILSAFE = False
 except ImportError:
     pyautogui = None  # type: ignore
 
@@ -282,7 +282,7 @@ class AntigravityControlTool(BaseTool):
             if target.endswith(".lnk"):
                 os.startfile(target)
             else:
-                subprocess.Popen([target], shell=True)
+                subprocess.Popen(subprocess.list2cmdline([target]), shell=True)
 
             time.sleep(1.0)
             focus_antigravity_window()
@@ -301,7 +301,17 @@ class AntigravityControlTool(BaseTool):
     def _action_open_folder(self, folder_path: Optional[str]) -> ToolResult:
         """Opens a folder in Google Antigravity."""
         folder = (folder_path or ".").strip()
+        if not is_path_safe(folder):
+            return ToolResult(
+                success=False,
+                message=f"Permission Denied: Access to folder '{folder}' is not allowed.",
+            )
         resolved_folder = os.path.abspath(folder)
+        if not is_path_safe(resolved_folder):
+            return ToolResult(
+                success=False,
+                message=f"Permission Denied: Access to folder '{folder}' is not allowed.",
+            )
 
         if not os.path.exists(resolved_folder):
             os.makedirs(resolved_folder, exist_ok=True)
@@ -310,7 +320,7 @@ class AntigravityControlTool(BaseTool):
         try:
             if target and target.endswith(".exe"):
                 # Spawn Antigravity with folder path argument
-                subprocess.Popen([target, resolved_folder], shell=True)
+                subprocess.Popen(subprocess.list2cmdline([target, resolved_folder]), shell=True)
             elif target:
                 os.startfile(target)
                 time.sleep(1.0)

@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """
 Tool declarations, translated — and trimmed to what a small model can hold.
 

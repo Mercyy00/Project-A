@@ -187,16 +187,29 @@ def check_due_reminders() -> int:
 
     logger.info("Dispatching %d due reminder(s)...", len(due_items))
 
+    delivered: List[Dict[str, Any]] = []
+    failed: List[Dict[str, Any]] = []
     for item in due_items:
         reminder_msg = f"⏰ REMINDER: {item.get('text', '')}"
         try:
-            send_telegram(reminder_msg)
+            ok = send_telegram(reminder_msg)
+            if ok:
+                delivered.append(item)
+            else:
+                # FIX: delivery returned False (no exception) — keep reminder so it
+                # is retried on next check cycle rather than silently dropped.
+                logger.warning(
+                    "Reminder delivery returned False for '%s'; retaining for retry.",
+                    item.get("text"),
+                )
+                failed.append(item)
         except Exception as exc:
             logger.error("Failed to deliver reminder '%s': %s", item.get("text"), exc)
+            failed.append(item)
 
-    # Persist updated reminders list (with due items removed)
-    save_reminders(remaining_items)
-    return len(due_items)
+    # Persist: keep failed + future reminders so undelivered ones are retried
+    save_reminders(failed + remaining_items)
+    return len(delivered)
 
 
 def _reminder_loop(interval: float = 20.0) -> None:

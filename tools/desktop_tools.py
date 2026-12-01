@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from tools.base import BaseTool, ToolResult
+from tools.safety import is_path_safe
 
 
 class OrganizeDesktopTool(BaseTool):
@@ -124,7 +125,11 @@ class SetWallpaperTool(BaseTool):
 
     def run(self, image_path: str, **kwargs) -> ToolResult:
         try:
+            if not is_path_safe(image_path):
+                return ToolResult(success=False, message=f"Permission Denied: Access to '{image_path}' is not allowed.")
             p = Path(image_path).resolve()
+            if not is_path_safe(str(p)):
+                return ToolResult(success=False, message=f"Permission Denied: Access to '{image_path}' is not allowed.")
             if not p.exists() or not p.is_file():
                 return ToolResult(success=False, message=f"Wallpaper image file does not exist: {image_path}")
 

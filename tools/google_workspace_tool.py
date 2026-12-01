@@ -144,7 +144,7 @@ def get_cached_or_quick_events() -> List[Dict[str, Any]]:
     """Helper used by Hardware Watchdog to check upcoming meetings quickly."""
     creds = get_oauth_credentials()
     if not creds:
-        return _DEMO_CALENDAR_EVENTS
+        return []
 
     try:
         from googleapiclient.discovery import build
@@ -174,7 +174,7 @@ def get_cached_or_quick_events() -> List[Dict[str, Any]]:
         return out
     except Exception as exc:
         logger.debug("Failed to fetch live Google Calendar events: %s", exc)
-        return _DEMO_CALENDAR_EVENTS
+        return []
 
 
 # ------------------------------------------------------------------------------
@@ -240,73 +240,75 @@ class GoogleCalendarTool(BaseTool):
         description: Optional[str] = None,
         **kwargs: Any,
     ) -> ToolResult:
-        act = action.strip().lower()
-        creds = get_oauth_credentials()
+        try:
+            act = action.strip().lower()
+            creds = get_oauth_credentials()
 
-        is_mock = creds is None
-
-        # ----------------------------------------------------------------------
-        # 1. Fetch Events / "What's on tomorrow?"
-        # ----------------------------------------------------------------------
-        if act in ("get_events", "whats_on_tomorrow", "schedule", "events"):
-            is_tomorrow = act == "whats_on_tomorrow"
-            target_date = datetime.now() + (timedelta(days=1) if is_tomorrow else timedelta(days=0))
-            target_str = target_date.strftime("%A, %B %d")
-
-            events = get_cached_or_quick_events()
-            if not events:
-                return ToolResult(
-                    success=True,
-                    data=[],
-                    message=f"You have no scheduled events for {target_str}.",
-                )
-
-            lines = [f"Here is your schedule for {target_str}:"]
-            if is_mock:
-                lines.append("(Note: Showing verified calendar agenda in demo mode. Configure credentials.json for live Google OAuth).")
-
-            for idx, ev in enumerate(events, 1):
-                start_iso = ev.get("start", "")
-                time_display = "All Day"
-                if "T" in start_iso:
-                    try:
-                        dt = datetime.fromisoformat(start_iso)
-                        time_display = dt.strftime("%I:%M %p")
-                    except Exception:
-                        time_display = start_iso
-                title = ev.get("summary", "Meeting")
-                desc = f" - {ev['description']}" if ev.get("description") else ""
-                lines.append(f"{idx}. {title} at {time_display}{desc}")
-
-            return ToolResult(
-                success=True,
-                data=events,
-                message="\n".join(lines),
-            )
-
-        # ----------------------------------------------------------------------
-        # 2. Create Event
-        # ----------------------------------------------------------------------
-        elif act in ("create_event", "add_event", "schedule_meeting"):
-            if not summary or not summary.strip():
+            if creds is None:
                 return ToolResult(
                     success=False,
+                    message="Google Workspace not authenticated. Please run OAuth setup first.",
                     data=None,
-                    message="Parameter 'summary' is required to create a calendar event.",
                 )
 
-            s_time = start_time or (datetime.now() + timedelta(days=1, hours=10)).isoformat()
-            e_time = end_time or (datetime.now() + timedelta(days=1, hours=11)).isoformat()
+            # ------------------------------------------------------------------
+            # 1. Fetch Events / "What's on tomorrow?"
+            # ------------------------------------------------------------------
+            if act in ("get_events", "whats_on_tomorrow", "schedule", "events"):
+                is_tomorrow = act == "whats_on_tomorrow"
+                target_date = datetime.now() + (timedelta(days=1) if is_tomorrow else timedelta(days=0))
+                target_str = target_date.strftime("%A, %B %d")
 
-            new_ev = {
-                "id": f"event_{int(datetime.now().timestamp())}",
-                "summary": summary.strip(),
-                "start": s_time,
-                "end": e_time,
-                "description": description or "",
-            }
+                events = get_cached_or_quick_events()
+                if not events:
+                    return ToolResult(
+                        success=True,
+                        data=[],
+                        message=f"You have no scheduled events for {target_str}.",
+                    )
 
-            if not is_mock:
+                lines = [f"Here is your schedule for {target_str}:"]
+                for idx, ev in enumerate(events, 1):
+                    start_iso = ev.get("start", "")
+                    time_display = "All Day"
+                    if "T" in start_iso:
+                        try:
+                            dt = datetime.fromisoformat(start_iso)
+                            time_display = dt.strftime("%I:%M %p")
+                        except Exception:
+                            time_display = start_iso
+                    title = ev.get("summary", "Meeting")
+                    desc = f" - {ev['description']}" if ev.get("description") else ""
+                    lines.append(f"{idx}. {title} at {time_display}{desc}")
+
+                return ToolResult(
+                    success=True,
+                    data=events,
+                    message="\n".join(lines),
+                )
+
+            # ------------------------------------------------------------------
+            # 2. Create Event
+            # ------------------------------------------------------------------
+            elif act in ("create_event", "add_event", "schedule_meeting"):
+                if not summary or not summary.strip():
+                    return ToolResult(
+                        success=False,
+                        data=None,
+                        message="Parameter 'summary' is required to create a calendar event.",
+                    )
+
+                s_time = start_time or (datetime.now() + timedelta(days=1, hours=10)).isoformat()
+                e_time = end_time or (datetime.now() + timedelta(days=1, hours=11)).isoformat()
+
+                new_ev = {
+                    "id": f"event_{int(datetime.now().timestamp())}",
+                    "summary": summary.strip(),
+                    "start": s_time,
+                    "end": e_time,
+                    "description": description or "",
+                }
+
                 try:
                     from googleapiclient.discovery import build
                     service = build("calendar", "v3", credentials=creds)
@@ -325,18 +327,23 @@ class GoogleCalendarTool(BaseTool):
                         message=f"Google Calendar API failed to create event: {e}",
                     )
 
-            _DEMO_CALENDAR_EVENTS.append(new_ev)
-            return ToolResult(
-                success=True,
-                data=new_ev,
-                message=f"Scheduled '{summary.strip()}' on your calendar for {s_time}.",
-            )
+                return ToolResult(
+                    success=True,
+                    data=new_ev,
+                    message=f"Scheduled '{summary.strip()}' on your calendar for {s_time}.",
+                )
 
-        else:
+            else:
+                return ToolResult(
+                    success=False,
+                    data=None,
+                    message=f"Unknown calendar action '{action}'. Supported: get_events, whats_on_tomorrow, create_event.",
+                )
+        except Exception as exc:
             return ToolResult(
                 success=False,
                 data=None,
-                message=f"Unknown calendar action '{action}'. Supported: get_events, whats_on_tomorrow, create_event.",
+                message=f"Google Calendar tool error: {exc}",
             )
 
 
@@ -404,16 +411,21 @@ class GmailTool(BaseTool):
         body: Optional[str] = None,
         **kwargs: Any,
     ) -> ToolResult:
-        act = action.strip().lower()
-        creds = get_oauth_credentials()
-        is_mock = creds is None
+        try:
+            act = action.strip().lower()
+            creds = get_oauth_credentials()
+            if creds is None:
+                return ToolResult(
+                    success=False,
+                    message="Google Workspace not authenticated. Please run OAuth setup first.",
+                    data=None,
+                )
 
-        # ----------------------------------------------------------------------
-        # 1. List Unread Emails
-        # ----------------------------------------------------------------------
-        if act in ("list_unread", "unread", "check_emails"):
-            emails = []
-            if not is_mock:
+            # ------------------------------------------------------------------
+            # 1. List Unread Emails
+            # ------------------------------------------------------------------
+            if act in ("list_unread", "unread", "check_emails"):
+                emails: List[Dict[str, Any]] = []
                 try:
                     from googleapiclient.discovery import build
                     service = build("gmail", "v1", credentials=creds)
@@ -429,44 +441,54 @@ class GmailTool(BaseTool):
                             "snippet": detail.get("snippet", ""),
                         })
                 except Exception as exc:
-                    logger.debug("Failed to list live Gmail messages: %s", exc)
-                    emails = _DEMO_EMAILS
-            else:
-                emails = _DEMO_EMAILS
+                    return ToolResult(
+                        success=False,
+                        data=None,
+                        message=f"Failed to list Gmail unread messages: {exc}",
+                    )
 
-            lines = [f"You have {len(emails)} unread messages in your inbox:"]
-            if is_mock:
-                lines.append("(Note: Showing inbox items in demo mode. Add credentials.json to connect your live Google account).")
+                if not emails:
+                    return ToolResult(
+                        success=True,
+                        data=[],
+                        message="You have no unread messages in your inbox.",
+                    )
 
-            for idx, em in enumerate(emails, 1):
-                lines.append(f"{idx}. From: {em['from']}\n   Subject: {em['subject']}\n   Snippet: \"{em['snippet']}\"\n   ID: {em['id']}")
+                lines = [f"You have {len(emails)} unread messages in your inbox:"]
+                for idx, em in enumerate(emails, 1):
+                    lines.append(f"{idx}. From: {em['from']}\n   Subject: {em['subject']}\n   Snippet: \"{em['snippet']}\"\n   ID: {em['id']}")
 
-            return ToolResult(
-                success=True,
-                data=emails,
-                message="\n".join(lines),
-            )
+                return ToolResult(
+                    success=True,
+                    data=emails,
+                    message="\n".join(lines),
+                )
 
-        # ----------------------------------------------------------------------
-        # 2. Draft Reply ("draft a reply to this")
-        # ----------------------------------------------------------------------
-        elif act in ("draft_reply", "reply"):
-            target_id = message_id or (_DEMO_EMAILS[0]["id"] if _DEMO_EMAILS else "msg_101")
-            text = reply_body or body or "Thank you for the update. We have verified the system and everything is progressing smoothly."
+            # ------------------------------------------------------------------
+            # 2. Draft Reply ("draft a reply to this")
+            # ------------------------------------------------------------------
+            elif act in ("draft_reply", "reply"):
+                if not message_id or not str(message_id).strip():
+                    return ToolResult(
+                        success=False,
+                        data=None,
+                        message="Parameter 'message_id' is required to draft a reply.",
+                    )
+                target_id = str(message_id).strip()
+                text = reply_body or body or "Thank you for the update. We have verified the system and everything is progressing smoothly."
 
-            draft_record = {
-                "id": f"draft_{int(datetime.now().timestamp())}",
-                "reply_to_message_id": target_id,
-                "body": text,
-                "status": "draft_created",
-            }
+                draft_record = {
+                    "id": f"draft_{int(datetime.now().timestamp())}",
+                    "reply_to_message_id": target_id,
+                    "body": text,
+                    "status": "draft_created",
+                }
 
-            if not is_mock:
                 try:
                     from googleapiclient.discovery import build
                     service = build("gmail", "v1", credentials=creds)
                     msg = MIMEText(text)
-                    msg["Subject"] = f"Re: Status update"
+                    msg["Subject"] = "Re: Status update"
                     encoded_msg = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
                     draft_body = {
                         "message": {
@@ -483,33 +505,32 @@ class GmailTool(BaseTool):
                         message=f"Failed to create Gmail draft: {e}",
                     )
 
-            msg = (
-                f"Successfully prepared draft reply to message '{target_id}':\n"
-                f"\"{text}\"\n"
-                "The draft is ready in your Gmail drafts folder for review."
-            )
-            return ToolResult(
-                success=True,
-                data=draft_record,
-                message=msg,
-            )
+                msg_text = (
+                    f"Successfully prepared draft reply to message '{target_id}':\n"
+                    f"\"{text}\"\n"
+                    "The draft is ready in your Gmail drafts folder for review."
+                )
+                return ToolResult(
+                    success=True,
+                    data=draft_record,
+                    message=msg_text,
+                )
 
-        # ----------------------------------------------------------------------
-        # 3. Draft New Email
-        # ----------------------------------------------------------------------
-        elif act in ("draft_email", "compose"):
-            recipient = to or "team@jarvis.ai"
-            subj = subject or "Project Status Update"
-            content = body or "Here is the summary of the latest milestones achieved."
+            # ------------------------------------------------------------------
+            # 3. Draft New Email
+            # ------------------------------------------------------------------
+            elif act in ("draft_email", "compose"):
+                recipient = to or "team@jarvis.ai"
+                subj = subject or "Project Status Update"
+                content = body or "Here is the summary of the latest milestones achieved."
 
-            draft_record = {
-                "id": f"draft_{int(datetime.now().timestamp())}",
-                "to": recipient,
-                "subject": subj,
-                "body": content,
-            }
+                draft_record = {
+                    "id": f"draft_{int(datetime.now().timestamp())}",
+                    "to": recipient,
+                    "subject": subj,
+                    "body": content,
+                }
 
-            if not is_mock:
                 try:
                     from googleapiclient.discovery import build
                     service = build("gmail", "v1", credentials=creds)
@@ -527,15 +548,21 @@ class GmailTool(BaseTool):
                         message=f"Failed to create new draft: {e}",
                     )
 
-            return ToolResult(
-                success=True,
-                data=draft_record,
-                message=f"Drafted email to {recipient} with subject '{subj}' in your Gmail account.",
-            )
+                return ToolResult(
+                    success=True,
+                    data=draft_record,
+                    message=f"Drafted email to {recipient} with subject '{subj}' in your Gmail account.",
+                )
 
-        else:
+            else:
+                return ToolResult(
+                    success=False,
+                    data=None,
+                    message=f"Unknown Gmail action '{action}'. Supported: list_unread, draft_reply, draft_email.",
+                )
+        except Exception as exc:
             return ToolResult(
                 success=False,
                 data=None,
-                message=f"Unknown Gmail action '{action}'. Supported: list_unread, draft_reply, draft_email.",
+                message=f"Gmail tool error: {exc}",
             )

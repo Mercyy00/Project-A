@@ -32,7 +32,6 @@ logger = logging.getLogger(__name__)
 try:
     import pyautogui
     pyautogui.PAUSE = 0.1
-    pyautogui.FAILSAFE = False
 except ImportError:
     pyautogui = None  # type: ignore
 

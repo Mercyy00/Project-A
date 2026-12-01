@@ -179,19 +179,19 @@ class VectorMemoryStore:
         # 1. Collection for user notes & memories
         self.notes_collection = self.client.get_or_create_collection(
             name="jarvis_notes",
-            metadata={"description": "Persistent user notes and memory snippets"}
+            metadata={"description": "Persistent user notes and memory snippets", "hnsw:space": "cosine"}
         )
 
         # 2. Collection for conversation chat history
         self.chat_collection = self.client.get_or_create_collection(
             name="jarvis_chat_history",
-            metadata={"description": "Conversation turns and semantic dialogue recall"}
+            metadata={"description": "Conversation turns and semantic dialogue recall", "hnsw:space": "cosine"}
         )
 
         # 3. Collection for indexed folders, documents, and workspace files
         self.workspace_collection = self.client.get_or_create_collection(
             name="jarvis_workspace_docs",
-            metadata={"description": "Semantic index of codebase and user document folders"}
+            metadata={"description": "Semantic index of codebase and user document folders", "hnsw:space": "cosine"}
         )
 
     # --------------------------------------------------------------------------
@@ -234,9 +234,14 @@ class VectorMemoryStore:
         if not query or not query.strip():
             return []
         try:
+            count = self.notes_collection.count()
+            if count <= 0:
+                return []
+            if n_results <= 0:
+                n_results = 10
             res = self.notes_collection.query(
                 query_texts=[query.strip()],
-                n_results=min(n_results, max(1, self.notes_collection.count()))
+                n_results=min(n_results, count)
             )
             out = []
             if res and res.get("documents") and res["documents"][0]:
@@ -346,22 +351,35 @@ class VectorMemoryStore:
         # Skip unwanted system/heavy build directories
         ignore_dirs = {
             ".git", "node_modules", "__pycache__", "venv", ".venv",
-            "build", "dist", ".pytest_cache", "chroma_db", ".gemini"
+            "build", "dist", ".pytest_cache", "chroma_db", ".gemini",
+            "temp_audio", "temp_vision"
         }
 
+        import fnmatch
         matched_files: List[Path] = []
-        iterator = target_dir.rglob(glob_pattern) if recursive else target_dir.glob(glob_pattern)
-
-        for p in iterator:
-            if not p.is_file():
-                continue
-            # Check directory exclusion
-            if any(part in ignore_dirs for part in p.parts):
-                continue
-            if p.suffix.lower() in SUPPORTED_EXTENSIONS:
-                matched_files.append(p)
+        if recursive:
+            for root, dirs, files in os.walk(target_dir):
+                dirs[:] = [d for d in dirs if d not in ignore_dirs]
+                for fname in files:
+                    if not fnmatch.fnmatch(fname, glob_pattern):
+                        continue
+                    p = Path(root) / fname
+                    if p.suffix.lower() in SUPPORTED_EXTENSIONS:
+                        matched_files.append(p)
+                        if len(matched_files) >= max_files:
+                            break
                 if len(matched_files) >= max_files:
                     break
+        else:
+            for p in target_dir.glob(glob_pattern):
+                if not p.is_file():
+                    continue
+                if any(part in ignore_dirs for part in p.parts):
+                    continue
+                if p.suffix.lower() in SUPPORTED_EXTENSIONS:
+                    matched_files.append(p)
+                    if len(matched_files) >= max_files:
+                        break
 
         total_chunks = 0
         indexed_file_names: List[str] = []
@@ -458,13 +476,16 @@ class VectorMemoryStore:
 
         # 1. Search indexed files and workspace
         try:
-            ws_count = self.workspace_collection.count()
-            if ws_count > 0:
-                where_filter = None
-                if folder_path:
-                    norm_folder = str(Path(folder_path).resolve())
-                    where_filter = {"folder": norm_folder}
+            where_filter = None
+            if folder_path:
+                norm_folder = str(Path(folder_path).resolve())
+                where_filter = {"folder": norm_folder}
+                filtered_entries = self.workspace_collection.get(where=where_filter, include=[])
+                ws_count = len(filtered_entries.get("ids") or [])
+            else:
+                ws_count = self.workspace_collection.count()
 
+            if ws_count > 0:
                 kwargs: Dict[str, Any] = {
                     "query_texts": [clean_query],
                     "n_results": min(n_results * 2, ws_count),

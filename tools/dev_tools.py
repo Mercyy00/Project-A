@@ -15,6 +15,7 @@ Provides full autonomous coding capabilities:
 from __future__ import annotations
 
 import ast
+import atexit
 import json
 import logging
 import os
@@ -436,6 +437,32 @@ class DevAgentTool(BaseTool):
         "validates syntax, diagnoses errors, and manages tests/git."
     )
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._active_servers: List[subprocess.Popen[Any]] = []
+        atexit.register(self.cleanup_servers)
+
+    def cleanup_servers(self) -> int:
+        """Terminates any background HTTP preview servers spawned by this tool."""
+        stopped = 0
+        for proc in list(self._active_servers):
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    stopped += 1
+            except Exception as exc:
+                logger.debug("Error stopping preview server process: %s", exc)
+        self._active_servers = [p for p in self._active_servers if p.poll() is None]
+        return stopped
+
+    def cleanup(self) -> int:
+        """Alias for cleanup_servers to release all spawned background resources."""
+        return self.cleanup_servers()
+
     def get_schema(self) -> Dict[str, Any]:
         return {
             "name": self.name,
@@ -626,7 +653,7 @@ class DevAgentTool(BaseTool):
 
         try:
             # Spawn VS Code
-            subprocess.Popen([vscode_exe, resolved_path], shell=True)
+            subprocess.Popen(subprocess.list2cmdline([vscode_exe, resolved_path]), shell=True)
             time.sleep(0.5)
             focus_vscode_window()
             return ToolResult(
@@ -799,7 +826,7 @@ class DevAgentTool(BaseTool):
         vscode_exe = find_vscode_executable()
         if vscode_exe:
             try:
-                subprocess.Popen([vscode_exe, resolved_folder], shell=True)
+                subprocess.Popen(subprocess.list2cmdline([vscode_exe, resolved_folder]), shell=True)
                 time.sleep(0.5)
                 focus_vscode_window()
             except Exception:
@@ -910,8 +937,9 @@ class DevAgentTool(BaseTool):
                 m = re.search(r"No module named ['\"]([^'\"]+)['\"]", error_output)
                 if m:
                     missing_mod = m.group(1)
-                    repaired_source = f"import sys\nfrom unittest.mock import MagicMock\nsys.modules['{missing_mod}'] = MagicMock()\n" + current_source
-                    fixes_applied.append(f"Attempt {attempt}: Injected mock fallback for missing module '{missing_mod}'")
+                    fixes_applied.append(
+                        f"Attempt {attempt}: Missing module '{missing_mod}' (install package instead of mocking)"
+                    )
                 elif "ZeroDivisionError" in error_output:
                     repaired_source = current_source.replace("/ 0", "/ 1")
                     fixes_applied.append(f"Attempt {attempt}: Guarded against ZeroDivisionError")
@@ -920,14 +948,45 @@ class DevAgentTool(BaseTool):
                     var_name = m_name.group(1) if m_name else "undefined_var"
                     repaired_source = f"{var_name} = None\n" + current_source
                     fixes_applied.append(f"Attempt {attempt}: Defined missing variable '{var_name}'")
-                elif "SyntaxError" in error_output and "invalid syntax" in error_output:
-                    # Fix common unclosed parens or colons
+                elif "SyntaxError" in error_output and ("expected ':'" in error_output or "invalid syntax" in error_output):
+                    # Fix missing colons only on balanced single-line block headers
                     lines = current_source.splitlines()
+                    paren_depth = 0
+                    bracket_depth = 0
+                    brace_depth = 0
+                    changed = False
                     for idx, line in enumerate(lines):
-                        if (line.strip().startswith(("def ", "class ", "if ", "for ", "while ", "elif ", "else", "try", "except")) and not line.strip().endswith(":")):
-                            lines[idx] = line + ":"
-                    repaired_source = "\n".join(lines) + "\n"
-                    fixes_applied.append(f"Attempt {attempt}: Fixed missing colons on statement blocks")
+                        code_part = line.split("#", 1)[0].rstrip()
+                        at_top_depth = (paren_depth == 0 and bracket_depth == 0 and brace_depth == 0)
+                        paren_depth += code_part.count("(") - code_part.count(")")
+                        bracket_depth += code_part.count("[") - code_part.count("]")
+                        brace_depth += code_part.count("{") - code_part.count("}")
+                        balanced_line = (paren_depth == 0 and bracket_depth == 0 and brace_depth == 0)
+                        if (
+                            at_top_depth
+                            and balanced_line
+                            and re.match(
+                                r"^\s*(?:def|class|if|elif|for|while|with)\s+.+$|^\s*(?:else|try|finally|except(?:\s+.+)?)\s*$",
+                                code_part,
+                            )
+                            and not code_part.endswith((":", "\\", ",", "(", "[", "{"))
+                        ):
+                            comment_part = line[len(code_part):]
+                            candidate_lines = list(lines)
+                            candidate_lines[idx] = f"{code_part}:{comment_part}"
+                            try:
+                                ast.parse("\n".join(candidate_lines))
+                                lines[idx] = candidate_lines[idx]
+                                changed = True
+                                break
+                            except SyntaxError:
+                                # Only keep if it reduces/moves syntax error line past idx
+                                continue
+                    if changed:
+                        repaired_source = "\n".join(lines) + "\n"
+                        fixes_applied.append(f"Attempt {attempt}: Fixed missing colon on statement block")
+                    else:
+                        fixes_applied.append(f"Attempt {attempt}: Unhandled syntax error")
                 else:
                     fixes_applied.append(f"Attempt {attempt}: Unhandled error pattern")
 
@@ -958,9 +1017,12 @@ class DevAgentTool(BaseTool):
         # 1. If it's a directory with an index.html: launch local HTTP server in background
         if os.path.isdir(resolved_path) and os.path.exists(os.path.join(resolved_path, "index.html")):
             try:
-                # Start python -m http.server in background
+                # Terminate any previously tracked preview servers before launching a new one
+                self.cleanup_servers()
+                # Start python -m http.server in background and track Popen handle
                 cmd = [sys.executable, "-m", "http.server", str(port), "--directory", resolved_path]
-                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._active_servers.append(proc)
                 url = f"http://localhost:{port}"
 
                 # Open browser
@@ -970,7 +1032,7 @@ class DevAgentTool(BaseTool):
                 return ToolResult(
                     success=True,
                     message=f"Web project is live at {url}. Preview opened in browser.",
-                    data={"action": "run_project", "url": url, "port": port, "folder": resolved_path},
+                    data={"action": "run_project", "url": url, "port": port, "folder": resolved_path, "pid": proc.pid},
                 )
             except Exception as exc:
                 return ToolResult(
@@ -1031,19 +1093,73 @@ class DevAgentTool(BaseTool):
             except Exception as je:
                 return ToolResult(success=False, message=f"JSON invalid: {je}")
 
-        elif ext in (".html", ".css", ".js"):
+        elif ext == ".html":
             with open(resolved, "r", encoding="utf-8") as f:
                 content = f.read()
-            # Basic tag balance checks for HTML
-            if ext == ".html":
-                opens = len(re.findall(r"<([a-zA-Z0-9]+)[^>]*>", content))
-                closes = len(re.findall(r"</([a-zA-Z0-9]+)>", content))
-                doctype = "<!doctype html>" in content.lower()
+            opens = len(re.findall(r"<([a-zA-Z0-9]+)[^>]*>", content))
+            closes = len(re.findall(r"</([a-zA-Z0-9]+)>", content))
+            doctype = "<!doctype html>" in content.lower()
+            return ToolResult(
+                success=True,
+                message=f"HTML check: Doctype={'Present' if doctype else 'Missing'}, Tags={opens} opened, {closes} closed.",
+            )
+        elif ext == ".js":
+            node_exe = shutil.which("node")
+            if not node_exe:
                 return ToolResult(
                     success=True,
-                    message=f"HTML check: Doctype={'Present' if doctype else 'Missing'}, Tags={opens} opened, {closes} closed.",
+                    message="Syntax check skipped (no JS linter available)",
                 )
-            return ToolResult(success=True, message=f"File {os.path.basename(resolved)} validated ({len(content)} bytes).")
+            try:
+                proc = subprocess.run(
+                    [node_exe, "--check", resolved],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if proc.returncode == 0:
+                    return ToolResult(
+                        success=True,
+                        message=f"JavaScript syntax valid for {os.path.basename(resolved)}.",
+                    )
+                err_detail = (proc.stderr or proc.stdout or "").strip()
+                return ToolResult(
+                    success=False,
+                    message=f"JavaScript syntax error in {os.path.basename(resolved)}: {err_detail}",
+                    data={"stderr": err_detail},
+                )
+            except Exception as exc:
+                return ToolResult(
+                    success=True,
+                    message=f"Syntax check skipped (JS linter error: {exc})",
+                )
+        elif ext == ".css":
+            stylelint_exe = shutil.which("stylelint")
+            if stylelint_exe:
+                try:
+                    proc = subprocess.run(
+                        [stylelint_exe, resolved],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    if proc.returncode == 0:
+                        return ToolResult(
+                            success=True,
+                            message=f"CSS syntax valid for {os.path.basename(resolved)}.",
+                        )
+                    err_detail = (proc.stdout or proc.stderr or "").strip()
+                    return ToolResult(
+                        success=False,
+                        message=f"CSS lint errors in {os.path.basename(resolved)}: {err_detail}",
+                        data={"output": err_detail},
+                    )
+                except Exception:
+                    pass
+            return ToolResult(
+                success=True,
+                message="Syntax check skipped (no CSS linter available)",
+            )
 
         return ToolResult(success=True, message=f"Syntax check not required for {ext} file.")
 

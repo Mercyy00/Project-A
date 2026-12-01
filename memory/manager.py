@@ -29,10 +29,13 @@ def sanitize_memory_value(val: str) -> str:
         return ""
     # Strip dangerous control characters
     val = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", val)
-    # Replace newlines with spaces to avoid injecting fake dialogue turns
+    # Strip instruction-delimiter lines before flattening newlines
+    val = re.sub(r"\n\s*(system|assistant|user|instruction|---|#)", " ", val, flags=re.IGNORECASE)
+    # Replace remaining newlines with spaces to avoid injecting fake dialogue turns
     val = val.replace("\r", " ").replace("\n", " ")
-    # Defang fake role markers
-    val = re.sub(r"(?i)\b(system|assistant|user)\s*:\s*", r"[\1]: ", val)
+    # Defang inline fake role markers and markdown dividers
+    val = re.sub(r"(?i)\b(system|assistant|user|instruction)\s*:\s*", r"[\1]: ", val)
+    val = val.replace("---", "-")
     # Defang tag markers
     val = val.replace("<<<", "<<").replace(">>>", ">>")
     return re.sub(r"\s+", " ", val).strip()
@@ -222,7 +225,11 @@ class PreferenceManager:
         facts = self.get_all_facts()
         if not facts:
             return ""
-        lines = [f"- {k}: {v}" for k, v in facts.items() if v]
+        lines = [
+            f"- {sanitize_memory_value(str(k))}: {sanitize_memory_value(str(v))}"
+            for k, v in facts.items()
+            if v
+        ]
         return "\nUser Profile & Facts:\n" + "\n".join(lines)
 
     def get_adaptive_prompt_context(self) -> str:
@@ -231,8 +238,10 @@ class PreferenceManager:
         This forces JARVIS to dynamically reflect everything he has learned in his speaking.
         """
         prefs = self.load()
-        user_name = prefs.get("user_name", "Sir")
-        style = prefs.get("speaking_style", "British witty, polite, sharp, and concise")
+        user_name = sanitize_memory_value(str(prefs.get("user_name", "Sir"))) or "Sir"
+        style = sanitize_memory_value(
+            str(prefs.get("speaking_style", "British witty, polite, sharp, and concise"))
+        ) or "British witty, polite, sharp, and concise"
         facts = prefs.get("facts", {})
         skills = prefs.get("learned_skills", {})
 
@@ -245,15 +254,17 @@ class PreferenceManager:
         if facts:
             sections.append("### REMEMBERED USER FACTS & PREFERENCES:")
             for k, v in facts.items():
-                clean_k = k.replace("_", " ").title()
-                sections.append(f"  * {clean_k}: {v}")
+                clean_k = sanitize_memory_value(str(k).replace("_", " ").title())
+                clean_v = sanitize_memory_value(str(v))
+                if clean_k and clean_v:
+                    sections.append(f"  * {clean_k}: {clean_v}")
 
         if skills:
             sections.append(f"### USER-TAUGHT CUSTOM SKILLS & PROCEDURES ({len(skills)} learned):")
             for s in skills.values():
-                s_name = s.get("name", "")
-                s_trig = s.get("trigger", s_name)
-                s_desc = s.get("description") or s.get("raw_instruction", "")
+                s_name = sanitize_memory_value(str(s.get("name", "")))
+                s_trig = sanitize_memory_value(str(s.get("trigger", s_name)))
+                s_desc = sanitize_memory_value(str(s.get("description") or s.get("raw_instruction", "")))
                 sections.append(f"  * '{s_name}' (Trigger: '{s_trig}'): {s_desc}")
 
         sections.append(

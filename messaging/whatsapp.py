@@ -118,6 +118,11 @@ def share_whatsapp_file(contact: str, file_path: str, caption: Optional[str] = N
             else:
                 return f"File '{file_path}' was not found."
 
+        from tools.safety import is_path_safe
+        if not is_path_safe(str(resolved)):
+            logger.warning("WhatsApp share refused: Path '%s' is outside safe folders.", resolved)
+            return f"Security error: Path '{file_path}' is outside allowed sandbox directories."
+
         from tools.whatsapp_tool import WhatsAppTool
         tool = WhatsAppTool()
         res = tool.send_file(file_path=str(resolved), contact=contact_clean, caption=caption)

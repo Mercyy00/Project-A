@@ -109,9 +109,22 @@ logger = logging.getLogger(__name__)
 
 class ToolRegistry(dict):
 
-    """Dictionary holding registered tools with case-insensitive and class-name lookup."""
+    """Dictionary holding registered tools with case-insensitive, alias, and class-name lookup."""
 
-
+    _ALIASES: Dict[str, str] = {
+        "coding_agent": "dev_agent",
+        "antigravity": "antigravity_control",
+        "whatsapp": "whatsapp_control",
+        "youtube": "youtube_control",
+        "youtube_music": "youtube_music_control",
+        "file_manager": "file_manager_control",
+        "learn_skill": "skill_learner",
+        "guardian": "hardware_watchdog",
+        "look_decide_act": "gui_agent",
+        "research_and_report": "web_research_report",
+        "calendar": "google_calendar",
+        "gmail": "gmail_tool",
+    }
 
     def __getitem__(self, key: str) -> BaseTool:
 
@@ -125,6 +138,10 @@ class ToolRegistry(dict):
 
             return super().__getitem__(norm_key)
 
+        canonical = self._ALIASES.get(norm_key)
+        if canonical and super().__contains__(canonical):
+            return super().__getitem__(canonical)
+
         for k, v in self.items():
 
             if k.lower() == norm_key or v.__class__.__name__.lower() == norm_key:
@@ -132,8 +149,6 @@ class ToolRegistry(dict):
                 return v
 
         return super().__getitem__(key)
-
-
 
     def get(self, key: str, default: Any = None) -> Any:
 
@@ -146,8 +161,6 @@ class ToolRegistry(dict):
         except KeyError:
 
             return default
-
-
 
     def __contains__(self, key: object) -> bool:
 
@@ -163,6 +176,10 @@ class ToolRegistry(dict):
 
         if super().__contains__(norm_key):
 
+            return True
+
+        canonical = self._ALIASES.get(norm_key)
+        if canonical and super().__contains__(canonical):
             return True
 
         for k, v in self.items():
@@ -236,34 +253,21 @@ TOOL_REGISTRY: Dict[str, BaseTool] = ToolRegistry({
     "set_wallpaper": SetWallpaperTool(),
     "computer_settings": ComputerSettingsTool(),
     "dev_agent": DevAgentTool(),
-    "coding_agent": DevAgentTool(),
     "weather_report": WeatherReportTool(),
     "antigravity_control": AntigravityControlTool(),
-    "antigravity": AntigravityControlTool(),
     "antigravity_prompt": AntigravityPromptTool(),
     "whatsapp_control": WhatsAppTool(),
-    "whatsapp": WhatsAppTool(),
     "youtube_control": YouTubeControlTool(),
-    "youtube": YouTubeControlTool(),
     "youtube_music_control": YouTubeMusicTool(),
-    "youtube_music": YouTubeMusicTool(),
     "file_manager_control": FileManagerTool(),
-    "file_manager": FileManagerTool(),
     "skill_learner": SkillLearnerTool(),
-    "learn_skill": SkillLearnerTool(),
     "semantic_memory": SemanticMemoryTool(),
     "hardware_watchdog": HardwareWatchdogTool(),
-    "guardian": HardwareWatchdogTool(),
     "gui_agent": GuiAgentTool(),
-    "look_decide_act": GuiAgentTool(),
     "web_research_report": WebResearchReportTool(),
-    "research_and_report": WebResearchReportTool(),
     "scrape_webpage": WebScrapeTool(),
     "google_calendar": GoogleCalendarTool(),
-    "calendar": GoogleCalendarTool(),
     "gmail_tool": GmailTool(),
-    "gmail": GmailTool(),
-
 })
 
 
@@ -535,6 +539,8 @@ def auto_load_module_tools() -> None:
 
 
 # Auto-load registered tools from external modules at import time
-
 auto_load_module_tools()
+
+# Preserve tools.screen_tools.DescribeScreenTool (uses prompt=...) over vision.tools.DescribeScreenTool (uses question=...)
+register_tool(DescribeScreenTool())
 

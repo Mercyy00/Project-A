@@ -199,7 +199,8 @@ def take_screenshot(
                     img = ImageGrab.grab()
                     if region:
                         img = img.crop((region[0], region[1], region[0] + region[2], region[1] + region[3]))
-                except Exception:
+                except Exception as fb_err:
+                    logger.error("Fallback screen capture failed (%s). Using placeholder image.", fb_err)
                     w = int(monitor.get("width", 1920))
                     h = int(monitor.get("height", 1080))
                     img = Image.new("RGB", (max(1, w), max(1, h)), color=(20, 20, 20))
@@ -655,9 +656,9 @@ def do_on_screen(goal: str, max_steps: int = 5) -> str:
             steps_taken.append(f"Step {step}: Hotkey {keys} - {res.message}")
 
         elif action == "scroll":
-            amt = int(decision.get("amount", -200))
-            res = registry.execute_tool("scroll", {"amount": amt})
-            steps_taken.append(f"Step {step}: Scroll {amt} - {res.message}")
+            clicks = int(decision.get("clicks", decision.get("amount", -3)))
+            res = registry.execute_tool("scroll", {"clicks": clicks})
+            steps_taken.append(f"Step {step}: Scroll {clicks} - {res.message}")
 
         else:
             steps_taken.append(f"Step {step}: Unknown action '{action}'")

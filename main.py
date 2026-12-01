@@ -20,6 +20,12 @@ import time
 import webbrowser
 from pathlib import Path
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # Ensure console stdout and stderr never crash on Windows charmap / cp1252
 for _stream in ("stdout", "stderr"):
     try:
@@ -95,7 +101,7 @@ def launch_ui(
         print("\n" + "=" * 65)
         print(" [ERROR] Required module 'uvicorn' is not installed in this Python environment!")
         print("=" * 65)
-        print("[*] Please run START_JARVIS.bat to set up all dependencies automatically,")
+        print("[*] Please run JARVIS.bat to set up all dependencies automatically,")
         print("[*] or activate the virtual environment: call .\\venv\\Scripts\\activate.bat\n")
         sys.exit(1)
 
@@ -187,7 +193,7 @@ def launch_all(
         print("\n" + "=" * 65)
         print(" [ERROR] Required module 'uvicorn' is not installed in this Python environment!")
         print("=" * 65)
-        print("[*] Please run START_JARVIS.bat to set up all dependencies automatically,")
+        print("[*] Please run JARVIS.bat to set up all dependencies automatically,")
         print("[*] or activate the virtual environment: call .\\venv\\Scripts\\activate.bat\n")
         sys.exit(1)
 

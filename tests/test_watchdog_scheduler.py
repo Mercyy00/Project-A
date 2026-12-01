@@ -102,14 +102,15 @@ class TestHardwareWatchdog:
             assert "95" in alerts[0]["title"] or "4.0" in alerts[0]["message"]
 
     def test_upcoming_meeting_alert(self, watchdog):
-        # Mock upcoming reminder in 7 minutes
+        # Mock upcoming reminder in 7 minutes (matching messaging/reminders.py schema)
         start_time = datetime.now() + timedelta(minutes=7)
         mock_reminders = [
             {
                 "id": "rem_1",
                 "text": "Sprint Planning Sync",
-                "remind_at": start_time.isoformat(),
-                "status": "pending"
+                "due_timestamp": start_time.timestamp(),
+                "display_time": start_time.strftime("%Y-%m-%d %H:%M"),
+                "completed": False,
             }
         ]
 

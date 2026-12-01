@@ -8,7 +8,7 @@ Hindi and Marathi, while returning 'en' for Roman-script text per project rules.
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import Any, Final
 try:
     import langdetect
     from langdetect.detector_factory import DetectorFactory

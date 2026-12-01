@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -32,7 +33,6 @@ logger = logging.getLogger(__name__)
 try:
     import pyautogui
     pyautogui.PAUSE = 0.1
-    pyautogui.FAILSAFE = False
 except ImportError:
     pyautogui = None  # type: ignore
 
@@ -693,7 +693,8 @@ class BrowserControlTool(BaseTool):
                     pass
 
         try:
-            subprocess.Popen([name, url], shell=True)
+            cmd = f"{shlex.quote(name)} {shlex.quote(url)}"
+            subprocess.Popen(cmd, shell=True)
             return True
         except Exception:
             return False

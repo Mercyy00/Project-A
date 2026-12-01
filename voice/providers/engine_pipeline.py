@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """
 The second way to hold the conversation: speech in, a model, speech out.
 
@@ -1150,7 +1151,10 @@ def _parse_prompt_call(text: str, known: set[str]) -> Optional[FunctionCall]:
 
 def _make(cfg: dict) -> PipelineEngine:
     """Built from the ids stored in the panel, resolved through the registry."""
-    from memory.config_manager import get_provider_config
+    try:
+        from memory.config_manager import get_provider_config
+    except ImportError:
+        get_provider_config = lambda _pid: {}  # type: ignore[assignment]
     from . import registry
 
     def part(slot: str):

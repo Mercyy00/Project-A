@@ -29,6 +29,8 @@ beautifulsoup4>=4.12.0
 google-api-python-client>=2.100.0
 google-auth-oauthlib>=1.2.0
 google-auth-httplib2>=0.2.0
+google-auth>=2.28.0
+requests>=2.31.0
 
 # Memory & Storage (Rohit)
 aiosqlite>=0.20.0
@@ -38,8 +40,6 @@ chromadb>=0.4.24
 sounddevice>=0.4.6
 numpy>=1.26.0
 edge-tts>=6.1.10
-pygame>=2.6.0
-pyttsx3>=2.90
 soundfile>=0.12.0
 langdetect>=1.0.9
 faster-whisper>=1.0.0
@@ -47,12 +47,14 @@ av<14
 
 # Vision & Screen Understanding (Aryan)
 mss>=9.0.1
-pillow>=10.2.0
-google-genai>=1.0.0
+
+# Desktop webview (optional, for PyWebView-based launcher)
+pywebview>=5.0.0
 
 # Testing & Quality Assurance
 pytest>=8.0.0
 pytest-asyncio>=0.23.0
+httpx>=0.26.0
 
 # --- Trupti: Messaging ---
 pyTelegramBotAPI
@@ -65,4 +67,3 @@ pypdf>=5.0.0
 python-docx>=1.1.0
 python-pptx>=1.0.0
 matplotlib>=3.10.0
-pypdf>=5.0.0

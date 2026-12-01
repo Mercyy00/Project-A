@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """
 Speech recognition — on this machine, or through a transcription API.
 

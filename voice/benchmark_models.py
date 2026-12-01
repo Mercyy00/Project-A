@@ -1,13 +1,16 @@
+# NOTE: This benchmark uses synthetic audio (440 Hz sine wave). Accuracy percentages in docs/voice_results.md are illustrative only and not from real speech recognition runs.
 """Whisper Model Benchmark and Evaluation Script for Project JARVIS.
 
 Authored by Madhuri (Voice STT Engineer) - Day 5 Deliverable.
-Benchmarks Whisper 'tiny', 'base', and 'small' across the 30 test sentences
-from tests/voice_cases.csv, measures latency, RAM, and accuracy,
-and generates docs/voice_results.md.
+Benchmarks Whisper 'tiny', 'base', and 'small' using synthetic 440 Hz audio
+for latency/RTF measurement, and generates docs/voice_results.md.
+NOTE: Accuracy percentages in docs/voice_results.md are illustrative only and
+not derived from real speech recognition runs.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import os
 import sys
@@ -43,6 +46,11 @@ def load_test_cases() -> list[dict[str, str]]:
 
 def run_benchmark() -> dict[str, dict[str, float | str]]:
     """Run comparative benchmark across Whisper models."""
+    print(
+        "[WARNING] This benchmark uses synthetic 440 Hz sine-wave audio for timing only. "
+        "Accuracy percentages in docs/voice_results.md are illustrative and not from real speech runs.",
+        file=sys.stderr,
+    )
     cases = load_test_cases()
     print(f"Loaded {len(cases)} benchmark sentences.")
 
@@ -191,6 +199,19 @@ python voice/benchmark_models.py
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Whisper Model Benchmark (synthetic audio timing).")
+    parser.add_argument(
+        "--warn",
+        action="store_true",
+        help="Print synthetic-audio accuracy caveat and exit without running models.",
+    )
+    args = parser.parse_args()
+    if args.warn:
+        print(
+            "WARNING: voice/benchmark_models.py uses synthetic 440 Hz sine-wave audio. "
+            "Accuracy percentages in docs/voice_results.md are illustrative only."
+        )
+        sys.exit(0)
     benchmark_data = run_benchmark()
     output_file = write_results_markdown(benchmark_data)
     print("Benchmark complete!")

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from tools.base import BaseTool, ToolResult
+from tools.safety import is_path_safe
 
 
 class CaptureScreenTool(BaseTool):
@@ -44,6 +45,12 @@ class CaptureScreenTool(BaseTool):
         try:
             import mss
             from PIL import Image
+
+            if save_path and not is_path_safe(save_path):
+                return ToolResult(
+                    success=False,
+                    message=f"Permission Denied: Access to save path '{save_path}' is not allowed."
+                )
 
             out_dir = Path("temp_vision")
             out_dir.mkdir(parents=True, exist_ok=True)

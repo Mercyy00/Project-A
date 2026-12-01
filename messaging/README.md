@@ -111,19 +111,14 @@ The `messaging` module powers remote access to JARVIS through Telegram and Whats
 
 ## 3. Running & Testing
 
-### Running All 55 Unit Tests
+### Running All Unit Tests
 ```powershell
 python -m pytest tests/test_messaging.py -v
 ```
 
-### Running 1-Click Verification Batch
+### Launching Telegram Bot
 ```powershell
-messaging\verify_day9.bat
-```
-
-### Quick Day 9 Acceptance Test
-```powershell
-messaging\run_day9_test.bat
+python main.py --telegram
 ```
 
 ---

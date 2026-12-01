@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from tools.base import BaseTool, ToolResult
 from memory.manager import preference_manager
@@ -37,6 +37,19 @@ class SkillLearnerTool(BaseTool):
         "Learns new user-taught skills, workflows, and procedures; executes previously learned skills; "
         "and remembers/recalls personal user facts, preferences, and speaking styles."
     )
+    _intent_handlers: Dict[str, Callable[[str], Any]] = {}
+
+    def __init__(self, intent_handlers: Optional[Dict[str, Callable[[str], Any]]] = None) -> None:
+        super().__init__()
+        self._instance_handlers: Dict[str, Callable[[str], Any]] = dict(intent_handlers or {})
+
+    @classmethod
+    def register_intent_handlers(cls, handlers: Dict[str, Callable[[str], Any]]) -> None:
+        """Registers external intent parser callbacks via dependency injection (no ui.server import)."""
+        cls._intent_handlers.update(handlers)
+
+    def _get_intent_handler(self, key: str) -> Optional[Callable[[str], Any]]:
+        return self._instance_handlers.get(key) or self._intent_handlers.get(key)
 
     def get_schema(self) -> Dict[str, Any]:
         """Returns JSON schema definition for LLM tool calling."""
@@ -207,57 +220,60 @@ class SkillLearnerTool(BaseTool):
         parts = re.split(r"\s+(?:and\s+then|then|and|also|,)\s+", steps_text, flags=re.IGNORECASE)
 
         outcomes: List[str] = []
+        parse_ytm = self._get_intent_handler("youtube_music")
+        parse_yt = self._get_intent_handler("youtube")
+        parse_br = self._get_intent_handler("browser")
+        parse_fm = self._get_intent_handler("file_manager")
+        launch_app = self._get_intent_handler("launch_app")
+
         for part in parts:
             part = part.strip(" ,.;")
             if not part:
                 continue
 
-            # 1. Check YouTube Music
-            from ui.server import (
-                parse_youtube_music_intent,
-                parse_browser_intent,
-                parse_file_manager_intent,
-                parse_youtube_intent,
-                try_launch_system_app,
-            )
+            # 1. Check YouTube Music (injected callback)
+            if parse_ytm:
+                ytm = parse_ytm(part)
+                if ytm and ytm.get("action") != "capabilities":
+                    from tools.youtube_music_tool import YouTubeMusicTool
+                    res = YouTubeMusicTool().run(**ytm)
+                    outcomes.append(res.message)
+                    continue
 
-            ytm = parse_youtube_music_intent(part)
-            if ytm and ytm.get("action") != "capabilities":
-                from tools.youtube_music_tool import YouTubeMusicTool
-                res = YouTubeMusicTool().run(**ytm)
-                outcomes.append(res.message)
-                continue
+            # 2. Check YouTube (injected callback)
+            if parse_yt:
+                yt = parse_yt(part)
+                if yt and yt.get("action") != "capabilities":
+                    from tools.youtube_tool import YouTubeControlTool
+                    res = YouTubeControlTool().run(**yt)
+                    outcomes.append(res.message)
+                    continue
 
-            # 2. Check YouTube
-            yt = parse_youtube_intent(part)
-            if yt and yt.get("action") != "capabilities":
-                from tools.youtube_tool import YouTubeControlTool
-                res = YouTubeControlTool().run(**yt)
-                outcomes.append(res.message)
-                continue
+            # 3. Check Browser (injected callback)
+            if parse_br:
+                br = parse_br(part)
+                if br and br.get("action") != "capabilities":
+                    from tools.browser_tools import BrowserControlTool
+                    res = BrowserControlTool().run(**br)
+                    outcomes.append(res.message)
+                    continue
 
-            # 3. Check Browser
-            br = parse_browser_intent(part)
-            if br and br.get("action") != "capabilities":
-                from tools.browser_tools import BrowserControlTool
-                res = BrowserControlTool().run(**br)
-                outcomes.append(res.message)
-                continue
+            # 4. Check File Manager (injected callback)
+            if parse_fm:
+                fm = parse_fm(part)
+                if fm and fm.get("action") != "capabilities":
+                    from tools.file_manager_tool import FileManagerTool
+                    res = FileManagerTool().run(**fm)
+                    outcomes.append(res.message)
+                    continue
 
-            # 4. Check File Manager
-            fm = parse_file_manager_intent(part)
-            if fm and fm.get("action") != "capabilities":
-                from tools.file_manager_tool import FileManagerTool
-                res = FileManagerTool().run(**fm)
-                outcomes.append(res.message)
-                continue
-
-            # 5. Check System Apps / Launch
-            launch = try_launch_system_app(part)
-            if launch:
-                app_label = str(launch.label if hasattr(launch, 'label') else launch[0])
-                outcomes.append(f"Opened {app_label}")
-                continue
+            # 5. Check System Apps / Launch (injected callback)
+            if launch_app:
+                launch = launch_app(part)
+                if launch:
+                    app_label = str(launch.label if hasattr(launch, "label") else launch[0])
+                    outcomes.append(f"Opened {app_label}")
+                    continue
 
             # 6. Check System volume / brightness
             m_vol = re.search(r"\b(?:set\s+)?volume\s+(?:to\s+)?(\d+)\b", part, re.IGNORECASE)

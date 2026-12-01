@@ -23,6 +23,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from tools.base import BaseTool, ToolResult
+from tools.safety import is_path_safe
 
 logger = logging.getLogger(__name__)
 
@@ -347,6 +348,12 @@ class FileManagerTool(BaseTool):
         """Opens a directory in Windows File Explorer."""
         clean = (folder_input or ".").strip()
         resolved_path = self.resolve_path(clean)
+        if not is_path_safe(resolved_path):
+            return ToolResult(
+                success=False,
+                message=f"Permission Denied: Access to folder '{clean}' is not allowed.",
+                data={"action": "open_folder", "input": folder_input, "resolved": resolved_path},
+            )
 
         if not os.path.exists(resolved_path):
             return ToolResult(
@@ -382,6 +389,12 @@ class FileManagerTool(BaseTool):
         """Inspects folder contents: enumerates subdirectories, files, sizes, and timestamps."""
         clean = (folder_input or ".").strip()
         resolved_path = self.resolve_path(clean)
+        if not is_path_safe(resolved_path):
+            return ToolResult(
+                success=False,
+                message=f"Permission Denied: Access to folder '{clean}' is not allowed.",
+                data={"action": "look_at_folder", "resolved": resolved_path},
+            )
 
         if not os.path.exists(resolved_path):
             return ToolResult(
@@ -493,6 +506,12 @@ class FileManagerTool(BaseTool):
         roots_to_search: List[str] = []
         if root_path:
             resolved_root = self.resolve_path(root_path)
+            if not is_path_safe(resolved_root):
+                return ToolResult(
+                    success=False,
+                    message=f"Permission Denied: Access to root path '{root_path}' is not allowed.",
+                    data={"action": "search_folders", "resolved": resolved_root},
+                )
             if os.path.isdir(resolved_root):
                 roots_to_search.append(resolved_root)
         else:
@@ -571,6 +590,12 @@ class FileManagerTool(BaseTool):
             return ToolResult(success=False, message="Folder path/name cannot be empty.")
 
         resolved_path = self.resolve_path(clean)
+        if not is_path_safe(resolved_path):
+            return ToolResult(
+                success=False,
+                message=f"Permission Denied: Creating folder at '{clean}' is not allowed.",
+                data={"action": "create_folder", "resolved": resolved_path},
+            )
         try:
             os.makedirs(resolved_path, exist_ok=True)
             return ToolResult(
@@ -588,6 +613,8 @@ class FileManagerTool(BaseTool):
     def _action_show_in_explorer(self, target_input: str) -> ToolResult:
         """Highlights a file or folder in File Explorer."""
         resolved = self.resolve_path(target_input)
+        if not is_path_safe(resolved):
+            return ToolResult(success=False, message=f"Permission Denied: Access to '{target_input}' is not allowed.")
         if not os.path.exists(resolved):
             return ToolResult(success=False, message=f"Path '{resolved}' does not exist.")
 

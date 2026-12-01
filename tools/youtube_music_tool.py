@@ -32,7 +32,6 @@ logger = logging.getLogger(__name__)
 try:
     import pyautogui
     pyautogui.PAUSE = 0.1
-    pyautogui.FAILSAFE = False
 except ImportError:
     pyautogui = None  # type: ignore
 
@@ -220,14 +219,23 @@ class YouTubeMusicTool(BaseTool):
             logger.debug("Failed sending hotkey %s: %s", keys, exc)
             return False
 
+    _SPECIAL_KEY_MAP: Dict[str, Tuple[str, ...]] = {
+        "+": ("shift", "="),
+        "_": ("shift", "-"),
+    }
+
     @classmethod
     def _send_key(cls, key: str, presses: int = 1) -> bool:
-        """Presses a single key one or multiple times."""
+        """Presses a single key (or mapped special key combo) one or multiple times."""
         if pyautogui is None:
             return False
         try:
+            mapped_hotkey = cls._SPECIAL_KEY_MAP.get(key)
             for _ in range(presses):
-                pyautogui.press(key)
+                if mapped_hotkey is not None:
+                    pyautogui.hotkey(*mapped_hotkey)
+                else:
+                    pyautogui.press(key)
                 time.sleep(0.05)
             return True
         except Exception as exc:
@@ -428,20 +436,14 @@ class YouTubeMusicTool(BaseTool):
         return ToolResult(success=True, message="Toggled YouTube Music playback.", data={"action": "toggle_play"})
 
     def _action_next_song(self) -> ToolResult:
-        """Plays the next song in queue ('j' or 'Shift+N')."""
+        """Plays the next song in queue ('Shift+N')."""
         self._focus_music_window()
-        # YouTube Music shortcut 'j' jumps to next track; Shift+N is YouTube standard
-        self._send_key("j")
-        time.sleep(0.05)
         self._send_hotkey("shift", "n")
         return ToolResult(success=True, message="Skipped to next song on YouTube Music.", data={"action": "next_song"})
 
     def _action_prev_song(self) -> ToolResult:
-        """Plays the previous song in queue ('k' or 'Shift+P')."""
+        """Plays the previous song in queue ('Shift+P')."""
         self._focus_music_window()
-        # YouTube Music shortcut 'k' goes to previous track; Shift+P is YouTube standard
-        self._send_key("k")
-        time.sleep(0.05)
         self._send_hotkey("shift", "p")
         return ToolResult(success=True, message="Playing previous song on YouTube Music.", data={"action": "prev_song"})
 
@@ -511,13 +513,13 @@ class YouTubeMusicTool(BaseTool):
     def _action_like(self) -> ToolResult:
         """Likes current song on YouTube Music ('+')."""
         self._focus_music_window()
-        self._send_key("+")
+        self._send_hotkey("shift", "=")
         return ToolResult(success=True, message="Liked current song on YouTube Music.", data={"action": "like"})
 
     def _action_dislike(self) -> ToolResult:
         """Dislikes current song on YouTube Music ('_')."""
         self._focus_music_window()
-        self._send_key("_")
+        self._send_hotkey("shift", "-")
         return ToolResult(success=True, message="Disliked current song on YouTube Music.", data={"action": "dislike"})
 
     def _action_seek(self, forward: bool, seconds: int = 10) -> ToolResult:

@@ -11,19 +11,41 @@ from tools.safety import is_path_safe
 
 
 def normalize_target_path(clean_path: str) -> str:
-    """Normalize file path, mapping desktop/documents/downloads to actual user directories."""
+    """Normalize file path, mapping desktop/documents/downloads to actual user directories.
+
+    Resolves traversal segments ('..') before checking folder containment so paths
+    like 'Desktop/../../Windows' cannot bypass path safety checks.
+    """
     clean = clean_path.strip()
+    user_home = Path.home()
+    folder_roots = {
+        "desktop": (user_home / "Desktop").resolve(),
+        "documents": (user_home / "Documents").resolve(),
+        "downloads": (user_home / "Downloads").resolve(),
+    }
+
+    # Resolve literal/tilde path first
+    expanded = os.path.expanduser(clean)
+    resolved_literal = Path(expanded).resolve()
+
+    # Check if already inside resolved user folders
+    for root in folder_roots.values():
+        if resolved_literal == root or resolved_literal.is_relative_to(root):
+            return str(resolved_literal)
+
+    # Support shorthand relative references like "Desktop/file.txt" or "Documents/sub/a.txt"
+    # only if the resolved result remains strictly inside that user folder.
     clean_norm = clean.replace("\\", "/")
     parts = [p for p in clean_norm.split("/") if p]
-    for idx, part in enumerate(parts):
-        low = part.lower()
-        if low == "desktop":
-            sub = Path(*parts[idx + 1:]) if idx + 1 < len(parts) else Path()
-            return str(Path.home() / "Desktop" / sub)
-        if low in ("documents", "downloads"):
-            sub = Path(*parts[idx + 1:]) if idx + 1 < len(parts) else Path()
-            return str(Path.home() / low.capitalize() / sub)
-    return os.path.expanduser(clean)
+    if parts and not os.path.isabs(expanded) and not clean.startswith("~"):
+        first = parts[0].lower()
+        if first in folder_roots:
+            root = folder_roots[first]
+            candidate = (root / Path(*parts[1:])).resolve() if len(parts) > 1 else root
+            if candidate == root or candidate.is_relative_to(root):
+                return str(candidate)
+
+    return str(resolved_literal)
 
 
 class FileContent(str):

@@ -16,6 +16,7 @@ Provides a native high-performance PyQt6 desktop interface featuring:
 from __future__ import annotations
 
 import asyncio
+import html
 import math
 import os
 import re
@@ -62,6 +63,8 @@ def qcol(hex_str: str, alpha: int = 255) -> QColor:
 
 def save_api_key_to_env(api_key: str) -> bool:
     """Save the Gemini API key to .env file and update environment variables."""
+    if not api_key or "\r" in api_key or "\n" in api_key:
+        return False
     api_key = api_key.strip()
     if not api_key:
         return False
@@ -76,7 +79,7 @@ def save_api_key_to_env(api_key: str) -> bool:
 
         pattern = r"^GEMINI_API_KEY=.*$"
         if re.search(pattern, content, flags=re.MULTILINE):
-            new_content = re.sub(pattern, f"GEMINI_API_KEY={api_key}", content, flags=re.MULTILINE)
+            new_content = re.sub(pattern, lambda _m: f"GEMINI_API_KEY={api_key}", content, flags=re.MULTILINE)
         else:
             new_content = f"GEMINI_API_KEY={api_key}\n" + content
 
@@ -512,16 +515,41 @@ class VoiceThread(QThread):
         if self._engine:
             self._engine.set_muted(muted)
 
-    def stop(self) -> None:
-        """Terminate voice engine cleanly."""
+    def _stop_on_loop(self) -> None:
+        """Stop the voice engine and cancel remaining loop tasks inside the worker loop thread."""
+        self._is_active = False
         if self._engine:
-            self._engine.stop()
+            try:
+                self._engine.stop()
+            except Exception:
+                pass
+        if self._loop and not self._loop.is_closed():
+            for task in asyncio.all_tasks(self._loop):
+                if not task.done():
+                    task.cancel()
+
+    def stop(self) -> None:
+        """Terminate voice engine cleanly and thread-safely."""
+        self._is_active = False
+        if self._loop and self._loop.is_running():
+            try:
+                self._loop.call_soon_threadsafe(self._stop_on_loop)
+            except RuntimeError:
+                pass
+        elif self._engine:
+            try:
+                self._engine.stop()
+            except Exception:
+                pass
         self.quit()
         self.wait(1500)
 
 
 class JarvisNativeHUD(QMainWindow):
     """Main window for the Sci-Fi Native PyQt6 JARVIS Desktop Interface."""
+
+    _directive_result_signal = pyqtSignal(str, list)
+    _directive_error_signal = pyqtSignal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -532,6 +560,10 @@ class JarvisNativeHUD(QMainWindow):
 
         self.voice_thread: Optional[VoiceThread] = None
         self._is_muted: bool = False
+        self._last_latency_ms: Optional[float] = None
+
+        self._directive_result_signal.connect(self._on_directive_result)
+        self._directive_error_signal.connect(self._on_directive_error)
 
         self._init_ui()
         self._init_telemetry_timer()
@@ -638,11 +670,11 @@ class JarvisNativeHUD(QMainWindow):
             in_dev_name = "Default"
 
         self.subsys_box = QLabel(
-            "• Gemini Live: ACTIVE\n"
+            "• Gemini Live: STANDBY\n"
             "• Echo Guard: ARMED\n"
             f"• Mic: {in_dev_name}\n"
             "• WhatsApp Tool: READY\n"
-            "• System Tools: 24 OK"
+            "• System Tools: LIVE"
         )
         self.subsys_box.setFont(QFont("Courier New", 8))
         self.subsys_box.setStyleSheet(
@@ -770,12 +802,16 @@ class JarvisNativeHUD(QMainWindow):
     def _update_telemetry(self) -> None:
         """Sample host hardware utilization."""
         try:
+            t0 = time.perf_counter()
             cpu = psutil.cpu_percent(interval=None)
             mem = psutil.virtual_memory().percent
             disk = psutil.disk_usage("/").percent
+            probe_ms = max(0.1, (time.perf_counter() - t0) * 1000.0)
+            lat_ms = self._last_latency_ms if self._last_latency_ms is not None else probe_ms
+            lat_pct = min(100.0, (lat_ms / 1000.0) * 100.0) if self._last_latency_ms is not None else min(100.0, probe_ms)
             self.cpu_bar.set_value(cpu, f"{cpu:.1f}%")
             self.ram_bar.set_value(mem, f"{mem:.1f}%")
-            self.lat_bar.set_value(12.0, "120ms")
+            self.lat_bar.set_value(lat_pct, f"{lat_ms:.0f}ms" if lat_ms >= 1.0 else f"{lat_ms:.1f}ms")
             self.disk_bar.set_value(disk, f"{disk:.1f}%")
         except Exception:
             pass
@@ -893,20 +929,26 @@ class JarvisNativeHUD(QMainWindow):
     def _process_directive_async(self, text: str) -> None:
         """Run text command through JarvisBrain in background thread."""
         try:
-            from core.brain import JarvisBrain
-            brain = JarvisBrain()
-            res = brain.think(text)
-            reply = res.response or "Directive completed."
-            QTimer.singleShot(0, lambda: self._on_directive_result(reply, res.steps))
+            from core.brain import get_brain
+            t0 = time.perf_counter()
+            brain = get_brain()
+            reply = brain.chat(text) or "Directive completed."
+            self._last_latency_ms = max(1.0, (time.perf_counter() - t0) * 1000.0)
+            steps = list(getattr(brain, "last_tool_steps", []) or [])
+            self._directive_result_signal.emit(str(reply), steps)
         except Exception as exc:
-            err_msg = f"Failed to execute directive: {exc}"
-            QTimer.singleShot(0, lambda: self.append_log("ERR", err_msg, color=HUDColors.RED))
+            self._directive_error_signal.emit(f"Failed to execute directive: {exc}")
 
     def _on_directive_result(self, reply: str, steps: List[str]) -> None:
         """Log brain reply on main GUI thread."""
         for step in steps:
-            self.append_log("TOOL", step, color=HUDColors.AMBER)
+            self.append_log("TOOL", str(step), color=HUDColors.AMBER)
         self.append_log("JARVIS", reply, color="#ffffff")
+        self.reactor.set_state("LISTENING")
+
+    def _on_directive_error(self, err_msg: str) -> None:
+        """Log brain execution error on main GUI thread."""
+        self.append_log("ERR", err_msg, color=HUDColors.RED)
         self.reactor.set_state("LISTENING")
 
     def _toggle_mic(self) -> None:
@@ -948,8 +990,14 @@ class JarvisNativeHUD(QMainWindow):
     def append_log(self, sender: str, message: str, color: str = "#ffffff") -> None:
         """Format and append entry to interaction stream."""
         now = time.strftime("%H:%M:%S")
-        html = f'<span style="color: #406080;">[{now}]</span> <b style="color: {color};">[{sender}]</b>: {message}<br>'
-        self.log_edit.append(html)
+        safe_sender = html.escape(str(sender), quote=True)
+        safe_message = html.escape(str(message), quote=True).replace("\n", "<br>")
+        safe_color = html.escape(str(color), quote=True)
+        formatted_html = (
+            f'<span style="color: #406080;">[{now}]</span> '
+            f'<b style="color: {safe_color};">[{safe_sender}]</b>: {safe_message}<br>'
+        )
+        self.log_edit.append(formatted_html)
         self.log_edit.verticalScrollBar().setValue(self.log_edit.verticalScrollBar().maximum())
 
     def closeEvent(self, event: Any) -> None:

@@ -18,12 +18,12 @@ from typing import Any, Dict, Optional
 import urllib.parse
 
 from tools.base import BaseTool, ToolResult
+from tools.safety import is_path_safe
 
 # Safe PyAutoGUI and Pyperclip imports with graceful fallbacks
 try:
     import pyautogui
     pyautogui.PAUSE = 0.1
-    pyautogui.FAILSAFE = False
 except ImportError:
     pyautogui = None  # type: ignore
 
@@ -298,20 +298,30 @@ class WhatsAppTool(BaseTool):
         action: str = "open",
         contact: Optional[str] = None,
         message: Optional[str] = None,
+        file_path: Optional[str] = None,
+        caption: Optional[str] = None,
         **kwargs: Any
     ) -> ToolResult:
         """Executes a WhatsApp automation command.
 
         Args:
-            action: Action to perform ('open', 'search', or 'send'). Defaults to 'open'.
+            action: Action to perform ('open', 'search', 'send', or 'send_file'). Defaults to 'open'.
             contact: Name or phone number of the contact to search or message.
             message: Message text to type and send.
+            file_path: Path to the file/document/image to share when action is 'send_file'.
+            caption: Optional caption to accompany a shared file.
             **kwargs: Extra parameters.
 
         Returns:
             ToolResult: Execution outcome with status and details.
         """
-        args_payload = {"action": action, "contact": contact, "message": message}
+        args_payload = {
+            "action": action,
+            "contact": contact,
+            "message": message,
+            "file_path": file_path,
+            "caption": caption,
+        }
         try:
             if is_stopped():
                 res = ToolResult(
@@ -523,7 +533,7 @@ class WhatsAppTool(BaseTool):
                 phone_num = digits_only.lstrip("+")
                 uri = f"whatsapp://send?phone={phone_num}&text={encoded_msg}"
                 if os.name == "nt":
-                    subprocess.Popen(f'cmd.exe /c start "{uri}"', shell=True)
+                    subprocess.Popen(f'cmd.exe /c start "" "{uri}"', shell=True)
                     time.sleep(1.0)
                     if not self._is_whatsapp_window_open():
                         self._open_via_windows_search()
@@ -617,6 +627,15 @@ class WhatsAppTool(BaseTool):
                     message="Missing required parameter: 'file_path' must be provided to share a file."
                 )
 
+            if not is_path_safe(str(file_path)):
+                ws_candidate = Path("workspace") / str(file_path)
+                if not ws_candidate.exists() or not is_path_safe(str(ws_candidate)):
+                    return ToolResult(
+                        success=False,
+                        data=None,
+                        message="Path not allowed",
+                    )
+
             resolved_path = Path(file_path).resolve()
             if not resolved_path.exists():
                 ws_path = Path("workspace") / file_path
@@ -628,6 +647,13 @@ class WhatsAppTool(BaseTool):
                         data={"file_path": file_path},
                         message=f"File not found: '{file_path}'. Please check that the file exists."
                     )
+
+            if not is_path_safe(str(resolved_path)):
+                return ToolResult(
+                    success=False,
+                    data=None,
+                    message="Path not allowed",
+                )
 
             file_size_bytes = resolved_path.stat().st_size
             if file_size_bytes == 0:

@@ -125,6 +125,7 @@ class WakeWordDetector:
         self._notify    = notify or (lambda _msg: None)
         self._queue: queue.Queue = queue.Queue(maxsize=50)
         self._thread: threading.Thread | None = None
+        self._stop_event: threading.Event = threading.Event()
         self._running = False
         self._model = None
         self._ready = False
@@ -142,6 +143,7 @@ class WakeWordDetector:
             self._notify("Wake word unavailable — use the WAKE NOW button.")
             self._model = None
             return False
+        self._stop_event.clear()
         self._running = True
         self._ready = True
         self._thread = threading.Thread(target=self._loop, daemon=True, name="WakeWordThread")
@@ -150,12 +152,21 @@ class WakeWordDetector:
         return True
 
     def stop(self) -> None:
+        """Signal the wake-word inference thread to stop and join it cleanly."""
         self._running = False
+        self._stop_event.set()
         # unblock the thread if it's waiting on the queue
         try:
             self._queue.put_nowait(None)
         except Exception:
             pass
+        if (
+            self._thread is not None
+            and self._thread.is_alive()
+            and threading.current_thread() is not self._thread
+        ):
+            self._thread.join(timeout=2.0)
+        self._thread = None
         self._model = None
         self._ready = False
 
@@ -166,7 +177,7 @@ class WakeWordDetector:
     def feed(self, frame_int16) -> None:
         """Called from the mic callback (real-time thread). Must stay cheap and
         never block — the frame is copied and dropped if the queue is backed up."""
-        if not self._running:
+        if not self._running or self._stop_event.is_set():
             return
         try:
             # frame_int16 is a numpy int16 array (possibly 2-D mono) — flatten to 1-D
@@ -179,10 +190,10 @@ class WakeWordDetector:
 
     def _loop(self) -> None:
         import numpy as np
-        while self._running:
+        while self._running and not self._stop_event.is_set():
             try:
-                frame = self._queue.get()
-                if frame is None or not self._running:
+                frame = self._queue.get(timeout=0.5)
+                if frame is None or not self._running or self._stop_event.is_set():
                     break
                 scores = self._model.predict(np.asarray(frame, dtype=np.int16))
                 score = 0.0
@@ -200,6 +211,8 @@ class WakeWordDetector:
                         self._on_detect()
                     except Exception as e:
                         self._logger(f"Wake word: on_detect error — {e}")
+            except queue.Empty:
+                continue
             except Exception as e:
                 self._logger(f"Wake word: inference error — {e}")
 

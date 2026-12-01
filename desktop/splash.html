@@ -299,13 +299,21 @@
       }
     });
 
-    window.addEventListener('message', (event) => {
-      if (event.data && event.data.type === 'STATUS_UPDATE') {
-        statusMsg.textContent = event.data.message;
-        if (event.data.failed) {
+    function handleStatusUpdate(payload) {
+      if (payload && payload.type === 'STATUS_UPDATE') {
+        statusMsg.textContent = payload.message;
+        if (payload.failed) {
           retryBtn.style.display = 'inline-block';
         }
       }
+    }
+
+    if (window.electronAPI && window.electronAPI.onStatusUpdate) {
+      window.electronAPI.onStatusUpdate(handleStatusUpdate);
+    }
+
+    window.addEventListener('message', (event) => {
+      handleStatusUpdate(event.data);
     });
   </script>
 </body>

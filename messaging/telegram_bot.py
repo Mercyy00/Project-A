@@ -489,8 +489,9 @@ def start_bot(
 
             transcribed_text = ""
             try:
-                from voice.stt import transcribe_audio  # type: ignore
-                transcribed_text = transcribe_audio(voice_path)
+                # FIX: voice.stt exposes transcribe_file, not transcribe_audio
+                from voice.stt import transcribe_file  # type: ignore
+                transcribed_text = transcribe_file(voice_path)
             except Exception as stt_err:
                 logger.warning("STT transcription exception: %s. Using fallback note.", stt_err)
                 transcribed_text = f"[Audio memo received: {voice_filename}]"
@@ -516,7 +517,17 @@ def start_bot(
     @bot.callback_query_handler(func=lambda call: True)
     def on_callback_query(call: telebot.types.CallbackQuery) -> None:
         owner_id = get_owner_id()
-        if owner_id is not None and call.from_user.id != owner_id:
+        # SECURITY FIX: When TELEGRAM_OWNER_ID is unset owner_id is None,
+        # which previously allowed ANY user to execute confirmations.
+        # Now we require owner_id to be set; refuse all callbacks if unset.
+        if owner_id is None:
+            bot.answer_callback_query(
+                call.id,
+                text="Bot owner not configured. Set TELEGRAM_OWNER_ID in .env.",
+                show_alert=True,
+            )
+            return
+        if call.from_user.id != owner_id:
             bot.answer_callback_query(call.id, text="Unauthorized", show_alert=True)
             return
 
@@ -526,22 +537,30 @@ def start_bot(
             try:
                 from core.confirm import execute_confirmation
                 res = execute_confirmation(token)
-                msg = res.get("message", "Operation executed.")
+                msg = res.get("message", "Operation executed.") if isinstance(res, dict) else str(res)
                 bot.edit_message_text(
                     chat_id=call.message.chat.id,
                     message_id=call.message.message_id,
                     text=f"✅ Confirmed: {msg}",
                 )
-            except Exception:
+                bot.answer_callback_query(call.id, text="Confirmed!")
+            except Exception as exc:
+                logger.error("Confirmation execution failed for token '%s': %s", token, exc)
                 bot.edit_message_text(
                     chat_id=call.message.chat.id,
                     message_id=call.message.message_id,
-                    text=f"✅ Confirmed (token: {token})",
+                    text=f"⚠️ Confirmation failed: {exc}",
                 )
-            bot.answer_callback_query(call.id, text="Confirmed!")
+                bot.answer_callback_query(call.id, text="Error")
 
         elif data.startswith("cancel:"):
             token = data.split(":", 1)[1]
+            # FIX: Clear the pending confirmation so it cannot be executed later
+            try:
+                from core.confirm import cancel_confirmation
+                cancel_confirmation(token)
+            except Exception as exc:
+                logger.warning("Could not cancel confirmation token '%s': %s", token, exc)
             bot.edit_message_text(
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,

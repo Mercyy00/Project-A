@@ -87,9 +87,28 @@ def check_memory_vault() -> Dict[str, Any]:
     """Check SQLite persistent memory database initialization."""
     try:
         import asyncio
+        import concurrent.futures
         from memory.db import get_db_path
 
-        db_path = asyncio.run(get_db_path())
+        def _run_in_new_loop() -> Any:
+            new_loop = asyncio.new_event_loop()
+            try:
+                return new_loop.run_until_complete(get_db_path())
+            finally:
+                new_loop.close()
+
+        try:
+            asyncio.get_running_loop()
+            in_running_loop = True
+        except RuntimeError:
+            in_running_loop = False
+
+        if in_running_loop:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                db_path = pool.submit(_run_in_new_loop).result(timeout=5)
+        else:
+            db_path = _run_in_new_loop()
+
         status = "PASS"
         msg = f"SQLite storage ready at {db_path}"
         return {
@@ -219,9 +238,12 @@ def check_audio_subsystem() -> Dict[str, Any]:
         if input_devices > 0 and output_devices > 0:
             status = "PASS"
             msg = f"Audio I/O ready ({input_devices} in, {output_devices} out)"
-        elif has_sounddevice or has_edge_tts:
-            status = "PASS"
-            msg = "Edge-TTS synthesis ready (default audio devices)"
+        elif has_sounddevice and (input_devices == 0 or output_devices == 0):
+            status = "WARN"
+            msg = f"Incomplete audio devices detected ({input_devices} in, {output_devices} out)"
+        elif has_edge_tts:
+            status = "WARN"
+            msg = "Edge-TTS synthesis available, but no audio hardware detected (0 in, 0 out)"
         else:
             status = "WARN"
             msg = "Audio hardware not detected (CLI mode unaffected)"
@@ -248,6 +270,13 @@ def check_llm_ping() -> Dict[str, Any]:
         brain = JarvisBrain(enable_tools=False)
         reply = brain.chat("Respond with one word: 'READY'.", mode="combat")
         if reply and len(reply.strip()) > 0:
+            lowered = reply.lower()
+            if any(pat in lowered for pat in ("error", "failed", "exception")):
+                return {
+                    "status": "WARN",
+                    "message": f"Live LLM ping returned error response: {reply.strip()[:60]}",
+                    "details": {"reply": reply.strip()},
+                }
             return {
                 "status": "PASS",
                 "message": f"Live LLM roundtrip successful: {reply.strip()[:30]}",

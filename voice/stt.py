@@ -79,17 +79,28 @@ class AudioFileError(STTError):
 class WhisperSTT:
     """Offline transcription using faster-whisper (Mark LVI core engine)."""
 
-    def __init__(self, model_name: str = "base", language: str | None = None):
+    def __init__(
+        self,
+        model_name: str = "base",
+        language: str | None = None,
+        device: str | None = None,
+        compute_type: str | None = None,
+    ) -> None:
         print(f"[STT] Loading Whisper '{model_name}'…")
         if WhisperModel is None:
             raise ModelLoadError("faster-whisper is not installed. Run 'pip install faster-whisper'.")
 
-        try:
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            compute = "float16" if device == "cuda" else "int8"
-        except Exception:
-            device, compute = "cpu", "int8"
+        if device is None or compute_type is None:
+            try:
+                import torch
+                auto_device = "cuda" if torch.cuda.is_available() else "cpu"
+                auto_compute = "float16" if auto_device == "cuda" else "int8"
+            except Exception:
+                auto_device, auto_compute = "cpu", "int8"
+            device = device or auto_device
+            compute = compute_type or auto_compute
+        else:
+            compute = compute_type
 
         try:
             self._model = WhisperModel(model_name, device=device, compute_type=compute)
@@ -181,7 +192,7 @@ class Transcriber:
         if self._model is not None:
             return self._model
         if self._engine is None:
-            self._engine = WhisperSTT(model_name=self.model_size)
+            self._engine = WhisperSTT(model_name=self.model_size, device=self.device, compute_type=self.compute_type)
         self._model = self._engine._model
         return self._model
 

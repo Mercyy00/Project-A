@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """
 One file, every OpenAI-compatible endpoint — local servers and hosted APIs alike.
 
@@ -330,7 +331,10 @@ class OpenAICompatLLM:
     """Speaks to anything that serves /v1/chat/completions."""
 
     def __init__(self, cfg: dict):
-        import httpx  # inside the factory path — never at module scope
+        try:
+            import httpx  # inside the factory path — never at module scope
+        except ImportError:
+            httpx = None  # type: ignore[assignment]
 
         self._httpx = httpx
         self.base = _normalise(cfg.get("base_url") or "")

@@ -50,6 +50,7 @@ class EchoGuard:
     """Classifies microphone blocks while the assistant is speaking."""
 
     def __init__(self) -> None:
+        self._lock: threading.Lock = threading.Lock()
         self._hist: list[tuple[float, np.ndarray, float]] = []   # (t, bands, level)
         self._gain = 0.6
         self._seen = 0
@@ -89,32 +90,40 @@ class EchoGuard:
         return self._last_sim
 
     def reset(self) -> None:
-        self._hist.clear()
+        with self._lock:
+            self._hist.clear()
         self._last_sim = 0.0
 
     def note_output(self, pcm, sr: int, level: float, when: float | None = None) -> None:
         try:
             t = time.monotonic() if when is None else when
-            self._hist.append((t, band_energies(pcm, sr), float(level)))
-            cutoff = t - _HISTORY_S
-            if len(self._hist) > 8:
-                self._hist = [h for h in self._hist if h[0] >= cutoff]
+            with self._lock:
+                self._hist.append((t, band_energies(pcm, sr), float(level)))
+                cutoff = t - _HISTORY_S
+                if len(self._hist) > 8:
+                    self._hist = [h for h in self._hist if h[0] >= cutoff]
         except Exception:
             pass
 
     def is_user_speech(self, pcm, sr: int, level: float, when: float | None = None) -> bool:
         try:
             if level < _MIN_LEVEL:
-                if self._hist and max(h[2] for h in self._hist) > 0.15:
-                    self._residuals.append(0.0)
-                    if len(self._residuals) > _FLOOR_WINDOW:
-                        del self._residuals[:-_FLOOR_WINDOW]
-                    if len(self._residuals) >= _WARMUP:
-                        self._floor = float(np.percentile(self._residuals, _FLOOR_Q))
-                        self._head = float(np.percentile(self._residuals, _HEAD_Q))
+                with self._lock:
+                    hist_snapshot = list(self._hist)
+                if hist_snapshot and max(h[2] for h in hist_snapshot) > 0.15:
+                    with self._lock:
+                        self._residuals.append(0.0)
+                        if len(self._residuals) > _FLOOR_WINDOW:
+                            del self._residuals[:-_FLOOR_WINDOW]
+                        residuals_snapshot = list(self._residuals)
+                    if len(residuals_snapshot) >= _WARMUP:
+                        self._floor = float(np.percentile(residuals_snapshot, _FLOOR_Q))
+                        self._head = float(np.percentile(residuals_snapshot, _HEAD_Q))
                 self._run = 0
                 return False
-            if not self._hist:
+            with self._lock:
+                hist_snapshot = list(self._hist)
+            if not hist_snapshot:
                 return True
 
             t = time.monotonic() if when is None else when
@@ -124,7 +133,7 @@ class EchoGuard:
                 return False
 
             best_res, best_level = 1.0, 0.0
-            for ts, ref, ref_level in self._hist:
+            for ts, ref, ref_level in hist_snapshot:
                 if ts > t or t - ts > _HISTORY_S:
                     continue
                 denom = float(np.dot(ref, ref))
@@ -140,25 +149,30 @@ class EchoGuard:
             if best_level <= 0.0:
                 return True
 
-            warming = len(self._residuals) < _WARMUP
+            with self._lock:
+                residuals_snapshot = list(self._residuals)
+            warming = len(residuals_snapshot) < _WARMUP
             thr = self.threshold
             speech = (not warming) and best_res >= thr
 
             if speech:
                 self._run += 1
                 if self._run > _RELEARN_RUN:
-                    self._residuals.clear()
+                    with self._lock:
+                        self._residuals.clear()
                     self._run = 0
                     return False
                 return True
 
             self._run = 0
-            self._residuals.append(best_res)
-            if len(self._residuals) > _FLOOR_WINDOW:
-                del self._residuals[:-_FLOOR_WINDOW]
-            if len(self._residuals) >= _WARMUP:
-                self._floor = float(np.percentile(self._residuals, _FLOOR_Q))
-                self._head = float(np.percentile(self._residuals, _HEAD_Q))
+            with self._lock:
+                self._residuals.append(best_res)
+                if len(self._residuals) > _FLOOR_WINDOW:
+                    del self._residuals[:-_FLOOR_WINDOW]
+                residuals_snapshot = list(self._residuals)
+            if len(residuals_snapshot) >= _WARMUP:
+                self._floor = float(np.percentile(residuals_snapshot, _FLOOR_Q))
+                self._head = float(np.percentile(residuals_snapshot, _HEAD_Q))
             if warming:
                 return False
 

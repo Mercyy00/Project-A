@@ -6,7 +6,7 @@
 chcp 65001 >nul
 setlocal
 title JARVIS Native Sci-Fi Desktop HUD (Mark-LVI)
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo ========================================================================
 echo        PROJECT J.A.R.V.I.S. - NATIVE PYQT6 SCI-FI DESKTOP HUD
@@ -53,7 +53,7 @@ echo.
 
 :: STEP 3: Setup Virtual Environment (venv)
 echo [*] [3/5] Checking virtual environment...
-set "VENV_DIR=%~dp0venv"
+set "VENV_DIR=%CD%\venv"
 set "VENV_PYTHON=%VENV_DIR%\Scripts\python.exe"
 
 if not exist "%VENV_PYTHON%" (

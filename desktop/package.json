@@ -28,7 +28,9 @@
     "files": [
       "main.js",
       "preload.js",
-      "package.json"
+      "splash.html",
+      "package.json",
+      "icon.*"
     ],
     "win": {
       "target": "nsis"

@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """
 ElevenLabs speech synthesis — the multilingual voice.
 

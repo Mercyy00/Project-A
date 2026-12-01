@@ -20,7 +20,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from dotenv import load_dotenv
 import mss
@@ -283,9 +283,9 @@ class GuiAgent:
                 step_record["message"] = res.message
 
             elif action == "scroll":
-                amount = int(decision.get("amount", -200))
-                res: ToolResult = registry.execute_tool("scroll", {"amount": amount})
-                step_record["details"] = {"amount": amount}
+                clicks = int(decision.get("clicks", decision.get("amount", -3)))
+                res: ToolResult = registry.execute_tool("scroll", {"clicks": clicks})
+                step_record["details"] = {"clicks": clicks}
                 step_record["status"] = "success" if res.success else "failed"
                 step_record["message"] = res.message
 

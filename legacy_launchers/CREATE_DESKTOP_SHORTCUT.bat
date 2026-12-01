@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 title JARVIS Shortcut Creator
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo [*] Creating Desktop Shortcut for J.A.R.V.I.S...
 if exist "venv\Scripts\python.exe" (

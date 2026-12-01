@@ -190,7 +190,14 @@ class SendWhatsAppTool(BaseTool):
             message_clean = str(message).strip()
             outcome = send_whatsapp(contact_clean, message_clean)
 
-            if "not in your saved contacts" in outcome or "Failed to send" in outcome:
+            if any(err in outcome for err in (
+                "not in your saved contacts",
+                "Failed to send",
+                "Please provide a valid contact name.",
+                "Cannot send an empty WhatsApp message.",
+                "Error",
+                "failed",
+            )):
                 return ToolResult(
                     success=False,
                     data={"contact": contact_clean, "outcome": outcome},
@@ -265,7 +272,15 @@ class SendWhatsAppFileTool(BaseTool):
 
             outcome = share_whatsapp_file(contact=contact_clean, file_path=file_clean, caption=caption_clean)
 
-            if "not in your saved contacts" in outcome or "not found" in outcome or "Failed" in outcome:
+            if any(err in outcome for err in (
+                "not in your saved contacts",
+                "not found",
+                "Failed",
+                "Please provide a valid contact name.",
+                "Please provide a valid file path to share.",
+                "Unexpected error in share_whatsapp_file",
+                "Error",
+            )):
                 return ToolResult(
                     success=False,
                     data={"contact": contact_clean, "file_path": file_clean},
@@ -349,7 +364,13 @@ class SetReminderTool(BaseTool):
             text_clean = str(text).strip()
             outcome = set_reminder(when=when_clean, text=text_clean)
 
-            if "Could not set reminder" in outcome or "Failed" in outcome:
+            if any(err in outcome for err in (
+                "Could not set reminder",
+                "Failed",
+                "Please specify reminder text.",
+                "Unexpected error",
+                "Error",
+            )):
                 return ToolResult(
                     success=False,
                     data={"when": when_clean, "text": text_clean},

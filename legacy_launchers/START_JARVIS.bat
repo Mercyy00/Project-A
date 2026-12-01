@@ -6,7 +6,7 @@
 chcp 65001 >nul
 setlocal
 title Project JARVIS - Autonomous Desktop AI Assistant
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo ========================================================================
 echo        PROJECT J.A.R.V.I.S. - AUTONOMOUS DESKTOP AI ASSISTANT
@@ -64,7 +64,7 @@ echo.
 :: STEP 3: Setup & Activate Virtual Environment (venv)
 :: ---------------------------------------------------------------------------
 echo [*] [3/5] Setting up virtual environment...
-set "VENV_DIR=%~dp0venv"
+set "VENV_DIR=%CD%\venv"
 set "VENV_PYTHON=%VENV_DIR%\Scripts\python.exe"
 
 if not exist "%VENV_PYTHON%" (

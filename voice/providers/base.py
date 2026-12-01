@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """
 The contract every provider signs — and the only thing the rest of the app is
 allowed to know about this folder.

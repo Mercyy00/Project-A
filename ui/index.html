@@ -1731,7 +1731,7 @@
         };
       }
 
-      // Clean Assistant Text: removes robotic prefixes, raw paths, and commands
+        // Clean Assistant Text: removes robotic prefixes, raw paths, and commands
       function sanitizeAssistantText(rawText, fileInfo) {
         if (!rawText) return '';
         let cleaned = String(rawText);
@@ -1739,16 +1739,6 @@
         // Remove robotic tool multi-action prefixes
         cleaned = cleaned.replace(/^(?:Completed the requested steps:\s*)+/gi, 'Done. ');
         cleaned = cleaned.replace(/^(?:Some requested steps failed:\s*)+/gi, 'I encountered an issue with some requested steps: ');
-
-        // If file created: format to natural conversational summary matching design mockup
-        if (fileInfo) {
-          if (/solar/i.test(cleaned) || /charts?/i.test(cleaned) || /sources?/i.test(cleaned)) {
-            return 'Done. I researched current sources, wrote each section separately and added three charts.';
-          }
-          if (/created the (?:pdf|docx|pptx|html|website)/i.test(cleaned)) {
-            return `Done. I've prepared and formatted your ${fileInfo.title || fileInfo.ext + ' document'}.`;
-          }
-        }
 
         // Filter out raw command lines like `powershell -Command ...`, `cmd.exe /c ...`
         const lines = cleaned.split('\n').filter(line => {
@@ -1766,20 +1756,47 @@
         return cleaned || 'Done.';
       }
 
+      function safeHtml(str) {
+        const d = document.createElement('div');
+        d.textContent = str == null ? '' : String(str);
+        return d.innerHTML;
+      }
+
       // Build DOM element for File Card
       function renderFileCard(fileInfo) {
         const card = document.createElement('div');
         card.className = 'file-card';
-        card.innerHTML = `
-          <div class="file-card-left">
-            <div class="file-badge">${fileInfo.ext}</div>
-            <div class="file-info">
-              <div class="file-title">${fileInfo.title}</div>
-              <div class="file-sub">${fileInfo.sub}</div>
-            </div>
-          </div>
-          <button class="btn-file-open" onclick="openTargetFile('${fileInfo.filePath.replace(/\\/g, '\\\\')}', this)">Open</button>
-        `;
+
+        const left = document.createElement('div');
+        left.className = 'file-card-left';
+
+        const badge = document.createElement('div');
+        badge.className = 'file-badge';
+        badge.textContent = fileInfo.ext || '';
+
+        const info = document.createElement('div');
+        info.className = 'file-info';
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'file-title';
+        titleEl.textContent = fileInfo.title || '';
+
+        const subEl = document.createElement('div');
+        subEl.className = 'file-sub';
+        subEl.textContent = fileInfo.sub || '';
+
+        info.appendChild(titleEl);
+        info.appendChild(subEl);
+        left.appendChild(badge);
+        left.appendChild(info);
+
+        const openBtn = document.createElement('button');
+        openBtn.className = 'btn-file-open';
+        openBtn.textContent = 'Open';
+        openBtn.addEventListener('click', () => openTargetFile(fileInfo.filePath, openBtn));
+
+        card.appendChild(left);
+        card.appendChild(openBtn);
         return card;
       }
 
@@ -2123,7 +2140,13 @@
         activities.forEach(act => {
           const div = document.createElement('div');
           div.className = 'activity-item';
-          div.innerHTML = `<div>${act.title}</div><div class="activity-time">${act.timeStr}</div>`;
+          const titleDiv = document.createElement('div');
+          titleDiv.textContent = act.title || '';
+          const timeDiv = document.createElement('div');
+          timeDiv.className = 'activity-time';
+          timeDiv.textContent = act.timeStr || '';
+          div.appendChild(titleDiv);
+          div.appendChild(timeDiv);
           feed.appendChild(div);
         });
       }
@@ -2196,14 +2219,33 @@
           list.forEach(doc => {
             const card = document.createElement('div');
             card.className = 'file-card';
-            card.innerHTML = `
-              <div class="file-badge">${doc.format.toUpperCase()}</div>
-              <div class="file-info">
-                <div class="file-title">${doc.title}</div>
-                <div class="file-sub">${(doc.size / 1024).toFixed(1)} KB · ${doc.path}</div>
-              </div>
-              <button class="btn-file-open" onclick="openTargetFile('${doc.path.replace(/\\/g, '\\\\')}')">Open</button>
-            `;
+
+            const badge = document.createElement('div');
+            badge.className = 'file-badge';
+            badge.textContent = String(doc.format || '').toUpperCase();
+
+            const info = document.createElement('div');
+            info.className = 'file-info';
+
+            const titleEl = document.createElement('div');
+            titleEl.className = 'file-title';
+            titleEl.textContent = doc.title || '';
+
+            const subEl = document.createElement('div');
+            subEl.className = 'file-sub';
+            subEl.textContent = `${(doc.size / 1024).toFixed(1)} KB · ${doc.path || ''}`;
+
+            info.appendChild(titleEl);
+            info.appendChild(subEl);
+
+            const openBtn = document.createElement('button');
+            openBtn.className = 'btn-file-open';
+            openBtn.textContent = 'Open';
+            openBtn.addEventListener('click', () => openTargetFile(doc.path, openBtn));
+
+            card.appendChild(badge);
+            card.appendChild(info);
+            card.appendChild(openBtn);
             container.appendChild(card);
           });
         } catch (_) {}
@@ -2224,11 +2266,25 @@
             const card = document.createElement('div');
             card.className = 'panel-card';
             card.style.gap = '6px';
-            card.innerHTML = `
-              <div style="font-size:14px;font-weight:600;">${n.title}</div>
-              <div style="font-size:13px;color:var(--text-secondary);">${n.content}</div>
-              <div style="font-size:11px;color:var(--text-muted);">${n.created_at || ''}</div>
-            `;
+
+            const titleEl = document.createElement('div');
+            titleEl.style.fontSize = '14px';
+            titleEl.style.fontWeight = '600';
+            titleEl.textContent = n.title || '';
+
+            const contentEl = document.createElement('div');
+            contentEl.style.fontSize = '13px';
+            contentEl.style.color = 'var(--text-secondary)';
+            contentEl.textContent = n.content || '';
+
+            const dateEl = document.createElement('div');
+            dateEl.style.fontSize = '11px';
+            dateEl.style.color = 'var(--text-muted)';
+            dateEl.textContent = n.created_at || '';
+
+            card.appendChild(titleEl);
+            card.appendChild(contentEl);
+            card.appendChild(dateEl);
             container.appendChild(card);
           });
         } catch (_) {}

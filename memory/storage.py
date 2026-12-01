@@ -22,7 +22,9 @@ class MemoryManager:
     async def _ensure_db_initialized(self) -> None:
         """Ensure the database and tables are ready before executing operations."""
         path = await get_db_path(self.db_path)
-        if not path.exists():
+        if not path.exists() or path.stat().st_size == 0:
+            if path.exists():
+                path.unlink()
             await init_db(self.db_path)
 
     async def add_note(self, title: str, content: str) -> int:
@@ -39,6 +41,7 @@ class MemoryManager:
         path = await get_db_path(self.db_path)
         try:
             async with aiosqlite.connect(str(path)) as db:
+                await db.execute("PRAGMA busy_timeout = 5000;")
                 cursor = await db.execute(
                     "INSERT INTO notes (title, content) VALUES (?, ?);",
                     (title.strip(), content.strip()),
@@ -71,6 +74,7 @@ class MemoryManager:
         path = await get_db_path(self.db_path)
         try:
             async with aiosqlite.connect(str(path)) as db:
+                await db.execute("PRAGMA busy_timeout = 5000;")
                 db.row_factory = aiosqlite.Row
                 async with db.execute(
                     """
@@ -108,6 +112,7 @@ class MemoryManager:
         try:
             wildcard = f"%{query.strip()}%"
             async with aiosqlite.connect(str(path)) as db:
+                await db.execute("PRAGMA busy_timeout = 5000;")
                 db.row_factory = aiosqlite.Row
                 async with db.execute(
                     """
@@ -142,6 +147,7 @@ class MemoryManager:
         path = await get_db_path(self.db_path)
         try:
             async with aiosqlite.connect(str(path)) as db:
+                await db.execute("PRAGMA busy_timeout = 5000;")
                 cursor = await db.execute(
                     "INSERT INTO chat_history (role, content) VALUES (?, ?);",
                     (role.strip(), content.strip()),
@@ -172,6 +178,7 @@ class MemoryManager:
         path = await get_db_path(self.db_path)
         try:
             async with aiosqlite.connect(str(path)) as db:
+                await db.execute("PRAGMA busy_timeout = 5000;")
                 db.row_factory = aiosqlite.Row
                 async with db.execute(
                     """

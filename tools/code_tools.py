@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from tools.base import BaseTool, ToolResult
 from tools.safety import is_path_safe, get_designated_project_dir
@@ -31,7 +32,9 @@ def validate_python_code_safety(code: str) -> Tuple[bool, Optional[str]]:
         - shutil.rmtree
         - os.system
         - subprocess calls with shell=True
-        - os.remove / os.unlink targeting paths outside workspace/
+        - os.remove / os.unlink / Path.unlink targeting paths outside workspace/
+        - Dynamic execution or import evasion (import ... as os, from os import,
+          getattr, __import__, exec, eval)
 
     Args:
         code: Python source code string.
@@ -63,20 +66,86 @@ def validate_python_code_safety(code: str) -> Tuple[bool, Optional[str]]:
             "Execution blocked: 'subprocess' with 'shell=True' is prohibited to prevent shell injection and arbitrary command execution."
         )
 
-    # 4. AST Analysis for deeper structural checks
+    # 4. Block dynamic import/execution evasion patterns and os import aliasing
+    if re.search(r"\bimport\s+[^\n]*\bas\s+os\b", code) or re.search(r"\bimport\s+os\s+as\b", code):
+        return (
+            False,
+            "Execution blocked: aliasing 'os' via 'import ... as ...' is prohibited for safety."
+        )
+
+    if re.search(r"\bfrom\s+os\s+import\b", code):
+        return (
+            False,
+            "Execution blocked: 'from os import ...' is prohibited for safety."
+        )
+
+    if re.search(r"\bgetattr\s*\(", code):
+        return (
+            False,
+            "Execution blocked: 'getattr(' is prohibited to prevent dynamic attribute bypasses."
+        )
+
+    if re.search(r"\b__import__\s*\(", code):
+        return (
+            False,
+            "Execution blocked: '__import__(' is prohibited to prevent dynamic import bypasses."
+        )
+
+    if re.search(r"\b(?:exec|eval)\s*\(", code):
+        return (
+            False,
+            "Execution blocked: dynamic 'exec(' and 'eval(' calls are prohibited for safety."
+        )
+
+    if re.search(r"\bPath\b[^\n]*\.\s*unlink\s*\(", code) or re.search(r"\bPath\s*\.\s*unlink\b", code):
+        return (
+            False,
+            "Execution blocked: 'Path.unlink' is prohibited for safety."
+        )
+
+    # 5. AST Analysis for deeper structural checks
     try:
         tree = ast.parse(code)
+        aliased_modules: Dict[str, str] = {}
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound_name = alias.asname or alias.name
+                    aliased_modules[bound_name] = alias.name
+                    if alias.asname == "os" or (alias.name == "os" and alias.asname):
+                        return (
+                            False,
+                            "Execution blocked: aliasing 'os' via 'import ... as ...' is prohibited for safety."
+                        )
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "os":
+                    return (
+                        False,
+                        "Execution blocked: 'from os import ...' is prohibited for safety."
+                    )
+            elif isinstance(node, ast.Call):
+                # Block getattr, __import__, exec, eval
+                if isinstance(node.func, ast.Name) and node.func.id in ("getattr", "__import__", "exec", "eval"):
+                    return (
+                        False,
+                        f"Execution blocked: '{node.func.id}(' is prohibited for safety."
+                    )
+                if isinstance(node.func, ast.Attribute) and node.func.attr in ("getattr", "__import__", "exec", "eval"):
+                    return (
+                        False,
+                        f"Execution blocked: '{node.func.attr}(' is prohibited for safety."
+                    )
                 # Check rmtree call
                 if isinstance(node.func, ast.Attribute) and node.func.attr == "rmtree":
                     return (
                         False,
                         "Execution blocked: 'shutil.rmtree' is prohibited because recursive directory deletion is destructive and unsafe."
                     )
-                # Check system call
+                # Check system call (direct or aliased)
                 if isinstance(node.func, ast.Attribute) and node.func.attr == "system":
-                    if isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
+                    if isinstance(node.func.value, ast.Name) and (
+                        node.func.value.id == "os" or aliased_modules.get(node.func.value.id) == "os"
+                    ):
                         return (
                             False,
                             "Execution blocked: 'os.system' is prohibited because arbitrary shell command execution bypasses safe process containment."
@@ -89,10 +158,22 @@ def validate_python_code_safety(code: str) -> Tuple[bool, Optional[str]]:
                                 False,
                                 "Execution blocked: 'subprocess' with 'shell=True' is prohibited to prevent shell injection and arbitrary command execution."
                             )
+                # Check Path.unlink / .unlink()
+                if isinstance(node.func, ast.Attribute) and node.func.attr == "unlink":
+                    is_os_unlink = isinstance(node.func.value, ast.Name) and (
+                        node.func.value.id == "os" or aliased_modules.get(node.func.value.id) == "os"
+                    )
+                    if not is_os_unlink:
+                        return (
+                            False,
+                            "Execution blocked: '.unlink()' (such as Path.unlink) is prohibited for safety."
+                        )
                 # Check os.remove / os.unlink
                 is_remove = False
                 if isinstance(node.func, ast.Attribute) and node.func.attr in ("remove", "unlink"):
-                    if isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
+                    if isinstance(node.func.value, ast.Name) and (
+                        node.func.value.id == "os" or aliased_modules.get(node.func.value.id) == "os"
+                    ):
                         is_remove = True
                 elif isinstance(node.func, ast.Name) and node.func.id in ("remove", "unlink"):
                     is_remove = True
@@ -558,6 +639,15 @@ class RunPythonTool(BaseTool):
                         success=False,
                         data=None,
                         message=f"Script file not found: '{clean_path}'."
+                    )
+
+                file_path_content = Path(resolved_path).read_text(encoding="utf-8", errors="replace")
+                is_safe, blocked_reason = validate_python_code_safety(file_path_content)
+                if not is_safe:
+                    return ToolResult(
+                        success=False,
+                        data=None,
+                        message=blocked_reason or "Code execution blocked due to safety violations."
                     )
 
                 effective_file = resolved_path

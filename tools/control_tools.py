@@ -21,7 +21,9 @@ except ImportError:
 # Configure PyAutoGUI safety and timing settings
 # 0.3 s pause between PyAutoGUI actions as specified in the plan
 pyautogui.PAUSE = 0.3
-# Fail-safe corner: moving mouse cursor to any screen corner raises FailSafeException
+# Fail-safe corner: moving mouse cursor to any screen corner raises FailSafeException.
+# WARNING: pyautogui.FAILSAFE MUST remain True for emergency user override.
+# Importers and other modules MUST NOT override pyautogui.FAILSAFE = False.
 pyautogui.FAILSAFE = True
 
 

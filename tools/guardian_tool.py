@@ -68,11 +68,11 @@ class HardwareWatchdogTool(BaseTool):
         **kwargs: Any
     ) -> ToolResult:
         """Executes watchdog actions and returns structured ToolResult."""
-        act = action.strip().lower()
-        watchdog = HardwareWatchdog.get_instance()
-        scheduler = JarvisScheduler.get_instance()
-
         try:
+            act = action.strip().lower()
+            watchdog = HardwareWatchdog.get_instance()
+            scheduler = JarvisScheduler.get_instance()
+
             if act in ("check_status", "status", "health"):
                 import psutil
                 bat = psutil.sensors_battery()

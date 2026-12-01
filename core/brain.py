@@ -7,6 +7,7 @@ Adheres strictly to Project Jarvis architecture and module contracts.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import ast
 import inspect
@@ -128,6 +129,12 @@ class JarvisBrain:
             attachment = str(call_args.get("file_path", "")).strip()
             if attachment:
                 confirmation_reason += f" Attach file: {attachment}"
+        elif name == "whatsapp_control":
+            wa_action = str(call_args.get("action", "")).strip().lower()
+            if wa_action in ("send", "send_message"):
+                contact = str(call_args.get("contact", "")).strip()
+                message = str(call_args.get("message", "")).strip()
+                confirmation_reason = f"Send WhatsApp message via whatsapp_control to '{contact}': {message}"
         elif name == "send_whatsapp":
             contact = str(call_args.get("contact", "")).strip()
             message = str(call_args.get("message", "")).strip()
@@ -632,17 +639,18 @@ class JarvisBrain:
 
         discovered.append(read_file)
 
-        def write_file(file_path: str, content: str) -> str:
+        def write_file(file_path: str, content: str, overwrite: bool = False) -> str:
             """Writes text content to a file inside Desktop, Documents, Downloads, workspace/, or temp_ directories.
 
             Args:
                 file_path: Target file path to write to (e.g. 'Desktop/note.txt', 'workspace/file.txt').
                 content: Text content to write into the file.
+                overwrite: If True, overwrite an existing file (triggers confirmation gate).
             """
             self.last_tool_steps.append(f"write_file({file_path})")
             try:
                 result = self._execute_registered_tool(
-                    "write_file", {"file_path": file_path, "content": content}
+                    "write_file", {"file_path": file_path, "content": content, "overwrite": overwrite}
                 )
                 return result.to_llm_string()
             except Exception as exc:
@@ -1180,9 +1188,8 @@ class JarvisBrain:
             """
             self.last_tool_steps.append(f"whatsapp_control(action='{action}', contact={contact!r})")
             try:
-                from tools.registry import execute_tool
                 args = {"action": action, "contact": contact, "message": message}
-                return execute_tool("whatsapp_control", args).to_llm_string()
+                return self._execute_registered_tool("whatsapp_control", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to control WhatsApp: {exc}"
 
@@ -1276,9 +1283,9 @@ class JarvisBrain:
                     description = parameter_schema.get("description", "").strip()
                     if description:
                         parameter_docs.append(f"{parameter_name}: {description}")
-                    parameter_type = python_types.get(
-                        parameter_schema.get("type", "string"), Any
-                    )
+                    raw_type = parameter_schema.get("type", "string")
+                    t = (raw_type[0] if raw_type else "string") if isinstance(raw_type, list) else raw_type
+                    parameter_type = python_types.get(t, Any)
                     default_value = (
                         inspect.Parameter.empty
                         if parameter_name in required
@@ -1345,12 +1352,21 @@ class JarvisBrain:
             self.chat_session = self.client.chats.create(**create_kwargs)
         except errors.APIError as err:
             err_str = str(err).lower()
-            if "gemini-2.5-flash" in self.model_name and ("no longer available" in err_str or "not found" in err_str):
+            if self.model_name == "gemini-2.5-flash" and ("no longer available" in err_str or "not found" in err_str):
                 self.model_name = "gemini-3.8-flash"
-                self.chat_session = self.client.chats.create(
-                    model=self.model_name,
-                    config=config,
-                )
+                fallback_history = session_history
+                if self.chat_session is not None and hasattr(self.chat_session, "get_history"):
+                    try:
+                        fallback_history = self.chat_session.get_history()
+                    except Exception:
+                        pass
+                fallback_kwargs: Dict[str, Any] = {
+                    "model": self.model_name,
+                    "config": config,
+                }
+                if fallback_history:
+                    fallback_kwargs["history"] = fallback_history
+                self.chat_session = self.client.chats.create(**fallback_kwargs)
             else:
                 raise
 
@@ -1791,10 +1807,13 @@ class JarvisBrain:
                             chunk_text = ""
                             if hasattr(chunk, "candidates") and chunk.candidates:
                                 for cand in chunk.candidates:
-                                    if hasattr(cand, "content") and cand.content and hasattr(cand.content, "parts"):
-                                        for p in cand.content.parts:
-                                            if hasattr(p, "text") and p.text:
-                                                chunk_text += p.text
+                                    if getattr(cand, "content", None) is None or not getattr(cand.content, "parts", None):
+                                        continue
+                                    for p in cand.content.parts:
+                                        if getattr(p, "thought", False) is True:
+                                            continue
+                                        if hasattr(p, "text") and p.text:
+                                            chunk_text += p.text
                             elif hasattr(chunk, "text") and chunk.text:
                                 chunk_text = chunk.text
                             if chunk_text:
@@ -1831,12 +1850,12 @@ class JarvisBrain:
                 if cancel_event and cancel_event.is_set():
                     return
                 err_str = str(err).lower()
-                if "gemini-2.5-flash" in self.model_name and ("no longer available" in err_str or "not found" in err_str):
+                if self.model_name == "gemini-2.5-flash" and ("no longer available" in err_str or "not found" in err_str):
                     self.model_name = "gemini-3.8-flash"
                     self._init_chat_session()
                     continue
 
-                if any(k in err_str for k in ("quota", "rate", "429", "resource_exhausted")):
+                if any(k in err_str for k in ("quota", "rate limit", "429", "resource_exhausted")):
                     logger.warning("Gemini quota limit reached: %s", err.message)
                     yield "Gemini is rate-limited right now. Please wait before trying again."
                     return
@@ -1844,7 +1863,14 @@ class JarvisBrain:
                 if any(k in err_str for k in ("503", "high demand", "unavailable")):
                     if attempt < len(backoff_delays):
                         delay = backoff_delays[attempt]
-                        if cancel_event and hasattr(cancel_event, "wait"):
+                        if cancel_event and (
+                            isinstance(cancel_event, asyncio.Event)
+                            or inspect.iscoroutinefunction(getattr(cancel_event, "wait", None))
+                        ):
+                            deadline = time.monotonic() + delay
+                            while not cancel_event.is_set() and time.monotonic() < deadline:
+                                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                        elif cancel_event and hasattr(cancel_event, "wait"):
                             cancel_event.wait(timeout=delay)
                         else:
                             time.sleep(delay)

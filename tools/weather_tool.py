@@ -52,10 +52,16 @@ class WeatherReportTool(BaseTool):
             with urllib.request.urlopen(req, timeout=8) as res:
                 data = json.loads(res.read().decode("utf-8"))
 
-            curr = data.get("current_condition", [{}])[0]
+            conditions = data.get("current_condition") or []
+            if not conditions:
+                return ToolResult(success=False, message="No data returned")
+            curr = conditions[0]
             temp_c = curr.get("temp_C", "--")
             temp_f = curr.get("temp_F", "--")
-            desc = curr.get("weatherDesc", [{}])[0].get("value", "Clear")
+            descs = curr.get("weatherDesc") or []
+            if not descs:
+                return ToolResult(success=False, message="No data returned")
+            desc = descs[0].get("value", "Clear")
             humidity = curr.get("humidity", "--")
             wind_speed = curr.get("windspeedKmph", "--")
 

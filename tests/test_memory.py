@@ -57,9 +57,10 @@ async def test_init_db_creates_tables_and_wal(temp_db_file: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_db_health_check(temp_db_file: str) -> None:
+async def test_db_health_check(temp_db_file: str, tmp_path: Path) -> None:
     """Verify check_db_health returns True for initialized database and False for missing one."""
-    assert not await check_db_health("non_existent_path/dummy.db")
+    missing_db = tmp_path / "non_existent_subdir" / "dummy.db"
+    assert not await check_db_health(str(missing_db))
     await init_db(temp_db_file)
     assert await check_db_health(temp_db_file)
 

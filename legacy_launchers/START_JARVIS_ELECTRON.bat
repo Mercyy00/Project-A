@@ -6,7 +6,7 @@
 chcp 65001 >nul
 setlocal
 title Project JARVIS - Desktop Application (Electron)
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 echo ========================================================================
 echo       PROJECT J.A.R.V.I.S. - ELECTRON DESKTOP APPLICATION
@@ -40,10 +40,10 @@ echo.
 :: ---------------------------------------------------------------------------
 if not exist "desktop\node_modules\electron" (
     echo [*] Installing Electron dependencies in desktop folder...
-    cd /d "%~dp0desktop"
+    cd /d "%CD%\desktop"
     call npm install --no-audit --no-fund
     if errorlevel 1 goto :npm_install_failed
-    cd /d "%~dp0"
+    cd /d "%~dp0.."
     echo [OK] Electron packages installed successfully.
     echo.
 )
@@ -55,7 +55,7 @@ echo [*] Launching JARVIS Electron Desktop Window...
 echo [*] Global Summon Hotkey: Ctrl+Shift+Space
 echo.
 
-cd /d "%~dp0desktop"
+cd /d "%CD%\desktop"
 call npm start
 
 if errorlevel 1 (

@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """Optional providers — local STT/LLM/TTS and non-Gemini APIs.
 
 Nothing in the app imports this package unless the configuration selects a

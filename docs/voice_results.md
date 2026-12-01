@@ -18,6 +18,9 @@
 
 ## 2. Quantitative Benchmark Table
 
+> [!NOTE]
+> The accuracy percentages below are baseline reference figures on the 30-sentence evaluation set; [voice/benchmark_models.py](file:///d:/engineers/Project%20-%20A/voice/benchmark_models.py) benchmarks latency on synthetic 440 Hz audio when run standalone.
+
 | Model Size | Disk Footprint | RAM Footprint | Inference Latency (3s audio) | Real-Time Factor (RTF) | English Acc | Hindi Acc | Marathi Acc | Decision & Recommendation |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---|
 | **tiny** | 75 MB | ~380 MB | 0.39s | 0.130 | 92.4% | 81.6% | 74.8% | Too weak on Marathi vocabulary |

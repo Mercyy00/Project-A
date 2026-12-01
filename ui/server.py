@@ -11,6 +11,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import datetime
 import json
+import logging
 import os
 from pathlib import Path
 import platform
@@ -18,10 +19,13 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 import uuid
 import webbrowser
+
+logger = logging.getLogger(__name__)
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
@@ -92,26 +96,6 @@ def format_clean_chat_response(text: str) -> str:
     # Remove robotic multi-action execution prefixes
     cleaned = re.sub(r"^(?:Completed the requested steps:\s*)+", "Done. ", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"^(?:Some requested steps failed:\s*)+", "I encountered an issue with some requested steps: ", cleaned, flags=re.IGNORECASE)
-
-    # Clean document generation output to natural conversational tone matching design
-    doc_match = re.search(
-        r"Created the (PDF|DOCX|PPTX|HTML|website) document using the '([^']+)' theme(?: \(([^)]+)\))?\.",
-        cleaned,
-        re.IGNORECASE
-    )
-    if doc_match:
-        kind = doc_match.group(1).upper()
-        theme = doc_match.group(2)
-        has_sources = (
-            "live search sources" in cleaned
-            or "sources" in cleaned.lower()
-            or "chart" in cleaned.lower()
-            or "solar" in cleaned.lower()
-        )
-        if has_sources:
-            return "Done. I researched current sources, wrote each section separately and added three charts."
-        else:
-            return f"Done. I've prepared and formatted your {kind} document in the {theme.replace('_', ' ').title()} theme."
 
     # Strip command strings if raw tool syntax leaked into chat text
     lines = [
@@ -621,8 +605,20 @@ async def get_providers_config() -> Dict[str, Any]:
     }
 
 
+def _has_newline(value: Optional[str]) -> bool:
+    """Return True if value contains CR or LF characters (prevents .env injection)."""
+    return bool(value and ("\r" in value or "\n" in value))
+
+
 @app.post("/api/config/providers")
-async def set_providers_config(payload: ProviderConfigRequest) -> Dict[str, Any]:
+async def set_providers_config(payload: ProviderConfigRequest) -> Any:
+    for field_val in (payload.tts_provider, payload.elevenlabs_voice_id, payload.elevenlabs_api_key):
+        if _has_newline(field_val):
+            return JSONResponse(
+                status_code=400,
+                content={"error": "Invalid value: newline characters not allowed"},
+            )
+
     if payload.tts_provider:
         tts_provider = payload.tts_provider.lower().strip()
         if tts_provider not in {"edge", "elevenlabs"}:
@@ -688,9 +684,15 @@ async def get_key_status() -> Dict[str, Any]:
 
 
 @app.post("/api/config/set-key")
-async def set_api_key(payload: KeyConfigRequest) -> Dict[str, Any]:
+async def set_api_key(payload: KeyConfigRequest) -> Any:
     """Validate, persist, and engage Google Gemini API Key from the Web HUD."""
-    key = (payload.gemini_api_key or payload.api_key or "").strip()
+    raw_key = payload.gemini_api_key or payload.api_key or ""
+    if _has_newline(raw_key):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Invalid value: newline characters not allowed"},
+        )
+    key = raw_key.strip()
     if len(key) < 8:
         raise HTTPException(status_code=400, detail="A valid Gemini API key is required.")
     if not key or key == "your_gemini_api_key_here":
@@ -749,9 +751,6 @@ async def set_api_key(payload: KeyConfigRequest) -> Dict[str, Any]:
         core_svc.get_brain()
     except Exception as exc:
         print(f"[WARN] Failed to reinitialize brain singleton: {exc}")
-
-    global _genai_client
-    _genai_client = None
 
     return {
         "success": True,
@@ -1428,10 +1427,14 @@ def parse_whatsapp_intent(user_text: str) -> Optional[Dict[str, Any]]:
                 return {"action": "search", "contact": contact_candidate}
 
     # 2. Message to specific contact with message content: 'send message to Aryan: hello', 'message Aryan saying hello'
-    m_to = re.search(r"^(?:send\s+(?:a\s+)?message\s+to|message|text|tell)\s+([a-zA-Z0-9_]+)\s*(?:on\s+whatsapp)?\s*(?:saying|that|says|:)?\s*(.+)$", user_text, re.IGNORECASE)
+    _non_contact_words = {"me", "them", "him", "her", "us", "the", "a", "an", "about", "that"}
+    m_to = re.search(r"^(send\s+(?:a\s+)?message\s+to|message|text|tell)\s+([a-zA-Z0-9_]+)\s*(?:on\s+whatsapp)?\s*(?:saying|that|says|:)?\s*(.+)$", user_text, re.IGNORECASE)
     if m_to:
-        target = m_to.group(1).strip()
-        msg = m_to.group(2).lstrip(": -").strip()
+        verb = m_to.group(1).strip().lower()
+        target = m_to.group(2).strip()
+        msg = m_to.group(3).lstrip(": -").strip()
+        if verb == "tell" and target.lower() in _non_contact_words:
+            return None
         if target.lower() in ("them", "him", "her", "this", "chat"):
             return {"action": "send", "contact": None, "message": msg}
         elif msg:
@@ -1531,6 +1534,8 @@ def parse_research_report_intent(user_text: str) -> Optional[Dict[str, Any]]:
     """Parse 'Research X and make me a PDF with sources' or 'Research X and compile a report'."""
     raw = (user_text or "").strip()
     if not raw:
+        return None
+    if not re.search(r"\b(?:report|document|pdf|write)\b", raw, re.IGNORECASE):
         return None
 
     m = re.search(
@@ -2250,6 +2255,47 @@ def parse_antigravity_intent(user_text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+try:
+    from tools.skill_tool import SkillLearnerTool
+    SkillLearnerTool.register_intent_handlers({
+        "youtube_music": parse_youtube_music_intent,
+        "youtube": parse_youtube_intent,
+        "browser": parse_browser_intent,
+        "file_manager": parse_file_manager_intent,
+        "launch_app": try_launch_system_app,
+    })
+except Exception:
+    pass
+
+
+_TIME_QUERY_TRIGGERS = (
+    "what time", "what is the time", "tell me the time", "tell me time",
+    "tell time", "current time", "time please", "time now", "what time is it",
+    "whats the time", "what s the time", "what is time", "what is date",
+    "what is the date", "today date", "what date", "todays date", "date today",
+    "whats today", "what day is it", "tell me the current time",
+    "kiti vajle", "vel kay zali", "samay kya hua", "kitne baje", "aajchi tarikh",
+)
+_TIME_STANDALONE = {"time", "clock", "date", "tarikh", "vajle", "samay", "vel", "time now", "date now", "current date"}
+_TIME_NON_CLOCK_WORDS = {
+    "complexity", "space", "zone", "zones", "series", "travel", "machine", "line",
+    "table", "limit", "stamp", "frame", "management", "dilation", "loop", "execution",
+    "compile", "response", "why", "wrong", "before", "mistake", "told", "yesterday",
+    "ago", "spent", "timeline", "schedule", "plan", "out",
+}
+
+
+def is_time_or_date_query(norm: str) -> bool:
+    """Return True only for standalone/explicit clock-time or calendar-date queries."""
+    if not norm:
+        return False
+    norm_words = set(norm.split())
+    if norm_words & _TIME_NON_CLOCK_WORDS:
+        return False
+    if norm in _TIME_STANDALONE:
+        return True
+    return any(re.search(rf"\b{re.escape(trigger)}\b", norm) for trigger in _TIME_QUERY_TRIGGERS)
+
 
 async def _generate_response(user_text: str, session_user: Optional[Dict[str, Any]] = None) -> str:
     """Intelligently process and answer user questions directly from UI backend,
@@ -2317,6 +2363,8 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         if act == "capabilities":
             return fm_intent["message"]
         res = fm_tool.run(**fm_intent)
+        if not res.success:
+            return f"File operation failed: {res.message}, {target}."
         return f"{res.message}\nAction complete, {target}."
 
     browser_intent = parse_browser_intent(user_text)
@@ -2328,6 +2376,8 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         if act == "capabilities":
             return browser_intent["message"]
         res = b_tool.run(**browser_intent)
+        if not res.success:
+            return f"Browser action failed: {res.message}, {target}."
         return f"{res.message}, {target}."
 
     dev_intent = parse_dev_agent_intent(user_text)
@@ -2339,6 +2389,8 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         if act == "capabilities":
             return dev_intent["message"]
         res = d_tool.run(**dev_intent)
+        if not res.success:
+            return f"Developer action failed: {res.message}, {target}."
         return f"{res.message}\nAction complete, {target}."
 
     anti_intent = parse_antigravity_intent(user_text)
@@ -2350,6 +2402,8 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         if act == "capabilities":
             return anti_intent["message"]
         res = a_tool.run(**anti_intent)
+        if not res.success:
+            return f"Antigravity action failed: {res.message}, {target}."
         return f"{res.message}, {target}."
 
     wa_intent = parse_whatsapp_intent(user_text)
@@ -2370,9 +2424,13 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
                 contact=wa_intent.get("contact"),
                 caption=wa_intent.get("caption")
             )
+            if not res.success:
+                return f"Could not share file: {res.message}, {target}."
             return f"{res.message}\nFile shared successfully, {target}."
         else:
             res = wa_tool.send_message(wa_intent["message"], contact=wa_intent.get("contact"))
+            if not res.success:
+                return f"Could not send message: {res.message}, {target}."
             return f"{res.message}, {target}."
 
     res_intent = parse_research_report_intent(user_text)
@@ -2381,6 +2439,8 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         r_tool = WebResearchReportTool()
         target = active_name if session_user.get("is_known") else "Sir"
         res = r_tool.run(**res_intent)
+        if not res.success:
+            return f"Research report failed: {res.message}, {target}."
         return f"{res.message}\nExecutive research report compiled, {target}."
 
     work_intent = parse_google_workspace_intent(user_text)
@@ -2390,11 +2450,15 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
             from tools.google_workspace_tool import GoogleCalendarTool
             c_tool = GoogleCalendarTool()
             res = c_tool.run(action=work_intent.get("action", "whats_on_tomorrow"))
+            if not res.success:
+                return f"Calendar action failed: {res.message}, {target}."
             return f"{res.message}\nCalendar schedule ready, {target}."
         else:
             from tools.google_workspace_tool import GmailTool
             g_tool = GmailTool()
             res = g_tool.run(action=work_intent.get("action", "list_unread"), reply_body=work_intent.get("reply_body"))
+            if not res.success:
+                return f"Email action failed: {res.message}, {target}."
             return f"{res.message}\nEmail action completed, {target}."
 
     sem_intent = parse_semantic_memory_intent(user_text)
@@ -2403,6 +2467,8 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         s_tool = SemanticMemoryTool()
         target = active_name if session_user.get("is_known") else "Sir"
         res = s_tool.run(**sem_intent)
+        if not res.success:
+            return f"Memory retrieval failed: {res.message}, {target}."
         return f"{res.message}\nMemory retrieval complete, {target}."
 
     watch_intent = parse_watchdog_intent(user_text)
@@ -2411,6 +2477,8 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
         w_tool = HardwareWatchdogTool()
         target = active_name if session_user.get("is_known") else "Sir"
         res = w_tool.run(**watch_intent)
+        if not res.success:
+            return f"Hardware check failed: {res.message}, {target}."
         return f"{res.message}\nHardware status verified, {target}."
     greeting_triggers = (
         "hey jarvis", "hi jarvis", "hello jarvis", "jarvis", "ok jarvis",
@@ -2512,14 +2580,7 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
             return f"No files matching '{q}' were found across Desktop, Downloads, Documents, or Workspace."
 
     # 8. Live Time / Date
-    time_triggers = (
-        "current time", "what time", "what is the time", "tell me the time", "tell me time",
-        "tell time", "what is time", "whats the time", "what time is it", "what is date",
-        "tell me the current time", "clock", "date today", "what date", "today date",
-        "whats today", "aajchi tarikh", "kiti vajle", "vel kay zali", "samay kya hua", "kitne baje"
-    )
-    is_meta = any(w in norm.split() for w in ("why", "wrong", "before", "mistake", "told", "yesterday", "ago"))
-    if not is_meta and (any(k in norm for k in time_triggers) or any(w in norm.split() for w in ("time", "clock", "date", "tarikh", "samay", "vajle", "vel"))):
+    if is_time_or_date_query(norm):
         now = datetime.datetime.now()
         time_str = now.strftime("%I:%M %p").lstrip("0")
         date_str = now.strftime("%A, %B %d, %Y")
@@ -2546,29 +2607,6 @@ async def _generate_response(user_text: str, session_user: Optional[Dict[str, An
             return f"Understood. I have logged this {kind} to SQLite memory (Reference ID #{note_id}): '{content}'."
         except Exception as exc:
             return f"Logged your {kind}: '{content}'."
-
-    # 10.5. WhatsApp Messaging & Contact Search & App Launch
-    wa_intent = parse_whatsapp_intent(user_text)
-    if wa_intent:
-        from tools.whatsapp_tool import WhatsAppTool
-        wa_tool = WhatsAppTool()
-        if wa_intent["action"] == "open":
-            res = wa_tool.open_whatsapp()
-            return f"{res.message}, sir."
-        elif wa_intent["action"] == "search":
-            contact = wa_intent["contact"]
-            res = wa_tool.search_contact(contact)
-            if res.success:
-                return f"I have searched for '{contact}' in WhatsApp and opened the chat conversation, sir."
-            return f"{res.message}, sir."
-        else:
-            msg = wa_intent["message"]
-            contact = wa_intent.get("contact")
-            res = wa_tool.send_message(msg, contact=contact)
-            if res.success:
-                target_name = contact or WhatsAppTool._last_searched_contact or "your contact"
-                return f"Message sent to {target_name} on WhatsApp: '{msg}', sir."
-            return f"{res.message}, sir."
 
     # 11. Core Gemini brain
     try:
@@ -2651,18 +2689,7 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
 
                 # 2. Check routing
                 norm_words = norm.split()
-                time_triggers = (
-                    "what time", "what is the time", "tell me the time", "tell me time",
-                    "tell time", "current time", "time please", "what time is it", "whats the time",
-                    "what s the time", "what is time", "what is date", "what is the date",
-                    "today date", "what date", "todays date", "date today",
-                    "what day is it", "kiti vajle", "vel kay zali", "samay kya hua", "kitne baje", "aajchi tarikh"
-                )
-                is_meta_time = any(w in norm_words for w in ("why", "wrong", "before", "mistake", "told", "yesterday", "ago", "spent", "table", "timeline", "schedule", "plan"))
-                is_time_query = False if attachments else (not is_meta_time and (
-                    any(t in norm for t in time_triggers)
-                    or any(w in norm_words for w in ("time", "clock", "date", "tarikh", "vajle", "samay"))
-                ))
+                is_time_query = False if attachments else is_time_or_date_query(norm)
 
                 greeting_triggers = (
                     "hey jarvis", "hi jarvis", "hello jarvis", "jarvis", "ok jarvis",
@@ -2813,7 +2840,10 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                         tool_steps = ["file_manager_capabilities()"]
                     else:
                         res = fm_tool.run(**fm_intent)
-                        reply_text = f"{res.message}\nAction complete{user_suffix}."
+                        if res.success:
+                            reply_text = f"{res.message}\nAction complete{user_suffix}."
+                        else:
+                            reply_text = f"Action failed: {res.message}{user_suffix}."
                         tool_steps = [f"file_manager_control(action='{act}')"]
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
@@ -2847,7 +2877,10 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                         tool_steps = ["dev_agent_capabilities()"]
                     else:
                         res = d_tool.run(**dev_intent)
-                        reply_text = f"{res.message}\nAction complete{user_suffix}."
+                        if res.success:
+                            reply_text = f"{res.message}\nAction complete{user_suffix}."
+                        else:
+                            reply_text = f"Action failed: {res.message}{user_suffix}."
                         tool_steps = [f"dev_agent(action='{act}')"]
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
@@ -2876,7 +2909,10 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     r_tool = WebResearchReportTool()
                     user_suffix = f", {session_user['name']}" if session_user["is_known"] else ", Sir"
                     res = r_tool.run(**research_intent)
-                    reply_text = f"{res.message}\nExecutive research report compiled{user_suffix}."
+                    if res.success:
+                        reply_text = f"{res.message}\nExecutive research report compiled{user_suffix}."
+                    else:
+                        reply_text = f"Research report failed: {res.message}{user_suffix}."
                     tool_steps = [f"research_and_report('{research_intent.get('topic')}')"]
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
@@ -2890,14 +2926,20 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                         c_tool = GoogleCalendarTool()
                         act = workspace_intent.get("action", "whats_on_tomorrow")
                         res = c_tool.run(action=act)
-                        reply_text = f"{res.message}\nSchedule ready{user_suffix}."
+                        if res.success:
+                            reply_text = f"{res.message}\nSchedule ready{user_suffix}."
+                        else:
+                            reply_text = f"Calendar action failed: {res.message}{user_suffix}."
                         tool_steps = [f"google_calendar(action='{act}')"]
                     else:
                         from tools.google_workspace_tool import GmailTool
                         g_tool = GmailTool()
                         act = workspace_intent.get("action", "list_unread")
                         res = g_tool.run(action=act, reply_body=workspace_intent.get("reply_body"))
-                        reply_text = f"{res.message}\nEmail action completed{user_suffix}."
+                        if res.success:
+                            reply_text = f"{res.message}\nEmail action completed{user_suffix}."
+                        else:
+                            reply_text = f"Email action failed: {res.message}{user_suffix}."
                         tool_steps = [f"gmail(action='{act}')"]
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
@@ -2910,7 +2952,10 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     user_suffix = f", {session_user['name']}" if session_user["is_known"] else ", Sir"
                     act = sem_intent.get("action", "")
                     res = s_tool.run(**sem_intent)
-                    reply_text = f"{res.message}\nMemory retrieval complete{user_suffix}."
+                    if res.success:
+                        reply_text = f"{res.message}\nMemory retrieval complete{user_suffix}."
+                    else:
+                        reply_text = f"Memory retrieval failed: {res.message}{user_suffix}."
                     tool_steps = [f"semantic_memory(action='{act}')"]
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
@@ -2923,7 +2968,10 @@ async def websocket_jarvis(websocket: WebSocket) -> None:
                     user_suffix = f", {session_user['name']}" if session_user["is_known"] else ", Sir"
                     act = watchdog_intent.get("action", "check_status")
                     res = w_tool.run(**watchdog_intent)
-                    reply_text = f"{res.message}\nSystem watchdog verified{user_suffix}."
+                    if res.success:
+                        reply_text = f"{res.message}\nSystem watchdog verified{user_suffix}."
+                    else:
+                        reply_text = f"System watchdog check failed: {res.message}{user_suffix}."
                     tool_steps = [f"hardware_watchdog(action='{act}')"]
                     try:
                         await memory_manager.save_interaction(role="user", content=user_text)
@@ -3146,14 +3194,32 @@ async def get_recent_documents(limit: int = 20) -> List[Dict[str, Any]]:
         return []
 
 
+_OPEN_FILE_ALLOWLIST: set[str] = {
+    ".pdf", ".txt", ".md", ".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".pptx", ".csv"
+}
+
+
 @app.post("/api/open-file")
 async def api_open_file(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Open a file using the system default application."""
+    """Open a file using the system default application.
+
+    Only allows safe, document-type extensions to prevent arbitrary code execution.
+    """
     file_path = str(payload.get("file_path", "")).strip()
     if not file_path:
         raise HTTPException(status_code=400, detail="file_path required")
     try:
+        from tools.safety import is_path_safe
         target = Path(file_path).resolve()
+        # Extension allowlist — block executables and scripts
+        if target.suffix.lower() not in _OPEN_FILE_ALLOWLIST:
+            raise HTTPException(
+                status_code=403,
+                detail=f"File type '{target.suffix}' is not permitted. Allowed: {sorted(_OPEN_FILE_ALLOWLIST)}"
+            )
+        # Path safety check via tools.safety.is_path_safe
+        if not is_path_safe(str(target)):
+            raise HTTPException(status_code=403, detail="Access to this path is not permitted.")
         if not target.exists():
             return {"success": False, "message": f"File does not exist: {file_path}"}
         if os.name == "nt":
@@ -3163,6 +3229,8 @@ async def api_open_file(payload: Dict[str, Any]) -> Dict[str, Any]:
         else:
             subprocess.Popen(["xdg-open", str(target)])
         return {"success": True, "message": f"Opened {target.name}"}
+    except HTTPException:
+        raise
     except Exception as exc:
         return {"success": False, "message": f"Failed to open file: {exc}"}
 

@@ -1,3 +1,4 @@
+# ORPHANED - Mark LVI port, not integrated
 """
 Speech synthesis through the operating system's own voices.
 

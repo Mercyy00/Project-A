@@ -90,6 +90,10 @@ messaging/*.bat
 # Taste-Skill temp
 .taste-skill/
 
+# Test/sandbox artifacts
+safe_sandbox/
+non_existent_path/
+
 # Agent skills & local configs
 .agents/
 skills-lock.json

@@ -1,7 +1,7 @@
 const { app, BrowserWindow, session, shell, globalShortcut, Menu, Tray, nativeImage, ipcMain, dialog } = require('electron');
 const path = require('path');
 const http = require('http');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 
 const BACKEND_HOST = process.env.SERVER_HOST || '127.0.0.1';
@@ -113,12 +113,38 @@ function spawnPythonBackend() {
   });
 }
 
+function isSafeExternalUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedLocalOrigin(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'file:' ||
+      parsed.origin === BACKEND_URL ||
+      parsed.origin === `http://localhost:${BACKEND_PORT}` ||
+      parsed.origin === `http://127.0.0.1:${BACKEND_PORT}`
+    );
+  } catch {
+    return false;
+  }
+}
+
 function stopPythonBackend() {
   if (pythonProcess && backendSpawnedByApp) {
     console.log('[*] Terminating spawned Python backend...');
     try {
       if (process.platform === 'win32') {
-        spawn('taskkill', ['/pid', String(pythonProcess.pid), '/f', '/t']);
+        execFileSync('taskkill', ['/pid', String(pythonProcess.pid), '/f', '/t'], {
+          stdio: 'ignore',
+          timeout: 5000,
+        });
       } else {
         pythonProcess.kill('SIGTERM');
       }
@@ -171,9 +197,10 @@ function createMainWindow() {
 
   mainWindow = new BrowserWindow(windowOpts);
 
-  // Grant microphone permissions automatically for localhost / 127.0.0.1
+  // Grant microphone permissions only for trusted local origins
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (permission === 'media') {
+    const reqUrl = webContents ? webContents.getURL() : '';
+    if (permission === 'media' && isAllowedLocalOrigin(reqUrl)) {
       callback(true);
     } else {
       callback(false);
@@ -182,15 +209,18 @@ function createMainWindow() {
 
   // Strict Navigation Security: prevent unexpected external navigation
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isSafeExternalUrl(url)) {
+      shell.openExternal(url);
+    }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
-    const isLocal = navigationUrl.startsWith(BACKEND_URL) || navigationUrl.startsWith('http://localhost:8000');
-    if (!isLocal) {
+    if (!isAllowedLocalOrigin(navigationUrl)) {
       event.preventDefault();
-      shell.openExternal(navigationUrl);
+      if (isSafeExternalUrl(navigationUrl)) {
+        shell.openExternal(navigationUrl);
+      }
     }
   });
 
@@ -295,7 +325,7 @@ async function initializeBackendConnection() {
   } else {
     console.error('[ERROR] Backend connection timed out.');
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.postMessage('message', {
+      mainWindow.webContents.send('status-update', {
         type: 'STATUS_UPDATE',
         message: 'Could not connect to Python Core at 127.0.0.1:8000',
         failed: true,
@@ -337,6 +367,9 @@ ipcMain.on('retry-backend', async () => {
 });
 
 app.whenReady().then(async () => {
+  if (!gotTheLock) {
+    return;
+  }
   // 1. Create Desktop Window immediately with loading splash
   createMainWindow();
   setupTray();

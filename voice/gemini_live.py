@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import os
 import sys
 import threading
@@ -52,6 +53,20 @@ LIVE_CONNECT_TIMEOUT_SECONDS: float = float(os.getenv("LIVE_CONNECT_TIMEOUT_SECO
 LIVE_END_OF_SPEECH_SENSITIVITY: str = os.getenv("LIVE_END_OF_SPEECH_SENSITIVITY", "HIGH").strip().upper()
 LIVE_SILENCE_DURATION_MS: int = int(os.getenv("LIVE_SILENCE_DURATION_MS", "350"))
 LIVE_MIC_GATE: float = float(os.getenv("LIVE_MIC_GATE", "40.0"))
+
+logger = logging.getLogger(__name__)
+
+# Tools that perform destructive, external, or filesystem-mutating actions and
+# must not run unconfirmed in live voice mode (which has no UI confirmation dialog).
+DANGEROUS_TOOLS: frozenset[str] = frozenset({
+    "run_command",
+    "run_python",
+    "send_whatsapp",
+    "send_telegram",
+    "edit_file",
+    "delete_file",
+    "write_file",
+})
 
 
 class GeminiLiveEngine:
@@ -132,8 +147,8 @@ class GeminiLiveEngine:
         if self._tools is not None:
             return self._tools
         try:
-            from core.brain import JarvisBrain
-            brain = JarvisBrain(enable_tools=True)
+            from core.brain import get_brain
+            brain = get_brain()
             self._tools = brain.tools
             return self._tools
         except Exception as exc:
@@ -420,6 +435,7 @@ class GeminiLiveEngine:
                             self._purge_output_buffer()
                             in_buf.clear()
                             out_buf.clear()
+                            self._executed_tool_ids.clear()
                             self._notify({"type": "voice_status", "status": "connected", "message": "Interrupted. Listening..."})
                             print("\n[BARGE-IN] Interrupted by user speech. Output silenced.")
 
@@ -428,6 +444,8 @@ class GeminiLiveEngine:
                         if input_trans and hasattr(input_trans, "text") and input_trans.text:
                             clean_in = input_trans.text.strip()
                             if clean_in:
+                                if not in_buf:
+                                    self._executed_tool_ids.clear()
                                 in_buf.append(clean_in)
                                 live_in = " ".join(in_buf)
                                 sys.stdout.write(f"\r[YOU]: {live_in}")
@@ -467,12 +485,14 @@ class GeminiLiveEngine:
                                 self._notify({"type": "voice_turn", "speaker": "assistant", "text": full_out})
                                 try:
                                     from memory.storage import MemoryManager
-                                    asyncio.create_task(MemoryManager().save_interaction(role="user", content=full_in))
+                                    if full_in and full_in.strip():
+                                        asyncio.create_task(MemoryManager().save_interaction(role="user", content=full_in))
                                     asyncio.create_task(MemoryManager().save_interaction(role="assistant", content=full_out))
                                 except Exception:
                                     pass
                             in_buf.clear()
                             out_buf.clear()
+                            self._executed_tool_ids.clear()
 
                     # 2. Handle Tool Function Calls autonomously during Live audio
                     if msg.tool_call and getattr(msg.tool_call, "function_calls", None):
@@ -484,8 +504,24 @@ class GeminiLiveEngine:
                             fn_args = fc.args if hasattr(fc, "args") and fc.args else {}
                             fc_id = getattr(fc, "id", None) or f"{fn_name}_{hash(str(fn_args))}"
 
-                            # Deduplication guard: Never re-execute a tool call that was already executed
-                            if fc_id in self._executed_tool_ids:
+                            # Confirmation gate: block dangerous tools in unconfirmed live voice mode
+                            if fn_name in DANGEROUS_TOOLS:
+                                logger.warning(
+                                    "[LIVE TOOL] Blocked dangerous tool '%s' in live voice mode (confirmation required).",
+                                    fn_name,
+                                )
+                                print(
+                                    f"\n[WARN] [LIVE TOOL] Confirmation required for '{fn_name}'; "
+                                    "skipping execution in live voice mode.",
+                                    file=sys.stderr,
+                                )
+                                res_str = (
+                                    f"[CONFIRMATION REQUIRED] Tool '{fn_name}' requires explicit user "
+                                    "confirmation and cannot be executed in live voice mode."
+                                )
+                                self._notify({"type": "tool_step", "text": f"Confirmation required: {fn_name}"})
+                            # Deduplication guard: Never re-execute a tool call that was already executed in this turn
+                            elif fc_id in self._executed_tool_ids:
                                 print(f"\n[*] [LIVE TOOL] Skipping already executed tool call: {fn_name} (id={fc_id})")
                                 res_str = "Task was already completed successfully in previous turn."
                             else:

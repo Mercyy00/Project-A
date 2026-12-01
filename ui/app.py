@@ -49,6 +49,16 @@ def start_backend_thread(host: str = HOST, port: int = PORT) -> threading.Thread
     return t
 
 
+def _keep_server_alive() -> None:
+    """Keep the main process alive while the daemon backend thread serves requests."""
+    print("[*] Browser UI active. Press Ctrl+C to stop JARVIS...")
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        print("\n[*] Shutting down JARVIS...")
+
+
 def launch_native_app_window(url: str = URL) -> None:
     """Launch the dedicated chromeless desktop application window."""
     # 1. Attempt pywebview (true native WebView2 desktop window)
@@ -93,14 +103,17 @@ def launch_native_app_window(url: str = URL) -> None:
 
     # 3. Generic Windows shell start fallback
     try:
-        subprocess.run(f'start msedge --app="{url}" --window-size=1366,850', shell=True)
-        return
+        res = subprocess.run(f'start msedge --app="{url}" --window-size=1366,850', shell=True)
+        if res.returncode == 0:
+            _keep_server_alive()
+            return
     except Exception:
         pass
 
     # 4. Standard default browser fallback
     import webbrowser
     webbrowser.open(url)
+    _keep_server_alive()
 
 
 def main() -> None:

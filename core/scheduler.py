@@ -62,8 +62,9 @@ class JarvisScheduler:
             self._is_running = True
             logger.info("APScheduler AsyncIOScheduler started successfully.")
         except Exception as exc:
-            logger.warning("APScheduler failed to start, falling back to background loop: %s", exc)
-            self._is_running = True
+            self._scheduler = None
+            self._is_running = False
+            logger.warning("APScheduler failed to start: %s", exc)
 
     def stop(self) -> None:
         """Stops the scheduler and cancels background tasks."""
@@ -148,12 +149,24 @@ class JarvisScheduler:
             except Exception as listen_err:
                 logger.debug("Error in alert listener: %s", listen_err)
 
-        # 2. Forward to Telegram if configured
+        # 2. Forward to Telegram if configured (offload blocking HTTP I/O from event loop)
         if push_telegram:
             try:
                 from messaging.telegram_bot import send_telegram
                 telegram_text = f"JARVIS Alert [{level.upper()}]\n{title}\n\n{message}"
-                send_telegram(telegram_text)
+
+                async def _send_telegram_async(text: str) -> None:
+                    try:
+                        loop = asyncio.get_running_loop()
+                        await loop.run_in_executor(None, send_telegram, text)
+                    except Exception as async_tg_err:
+                        logger.debug("Could not push alert to Telegram: %s", async_tg_err)
+
+                try:
+                    running_loop = asyncio.get_running_loop()
+                    running_loop.create_task(_send_telegram_async(telegram_text))
+                except RuntimeError:
+                    send_telegram(telegram_text)
             except Exception as tg_err:
                 logger.debug("Could not push alert to Telegram: %s", tg_err)
 
