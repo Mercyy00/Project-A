@@ -80,8 +80,7 @@ class ToolExecutor:
             """Retrieves current laptop telemetry including CPU usage percentage, RAM usage, and battery status."""
             self.last_tool_steps.append("get_system_stats")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("get_system_stats")
+                result = self.execute_registered_tool("get_system_stats")
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to get system stats: {exc}"
@@ -96,8 +95,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"open_app({app_name})")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("open_app", {"app_name": app_name})
+                result = self.execute_registered_tool("open_app", {"app_name": app_name})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to open app '{app_name}': {exc}"
@@ -112,8 +110,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"check_app_status({app_name})")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("check_app_status", {"app_name": app_name})
+                result = self.execute_registered_tool("check_app_status", {"app_name": app_name})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to check app status for '{app_name}': {exc}"
@@ -128,8 +125,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"close_app({app_name})")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("close_app", {"app_name": app_name})
+                result = self.execute_registered_tool("close_app", {"app_name": app_name})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to close '{app_name}': {exc}"
@@ -144,8 +140,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"list_directory({directory_path})")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("list_directory", {"directory_path": directory_path})
+                result = self.execute_registered_tool("list_directory", {"directory_path": directory_path})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to list directory '{directory_path}': {exc}"
@@ -160,8 +155,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"open_website({site})")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("open_website", {"site": site})
+                result = self.execute_registered_tool("open_website", {"site": site})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to open website '{site}': {exc}"
@@ -177,8 +171,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"search_web({query}, site={site})")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("search_web", {"query": query, "site": site})
+                result = self.execute_registered_tool("search_web", {"query": query, "site": site})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to search web for '{query}': {exc}"
@@ -193,8 +186,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"read_file({file_path})")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("read_file", {"file_path": file_path})
+                result = self.execute_registered_tool("read_file", {"file_path": file_path})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to read file '{file_path}': {exc}"
@@ -229,8 +221,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"type_text('{text}')")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("type_text", {"text": text, "press_enter": press_enter})
+                result = self.execute_registered_tool("type_text", {"text": text, "press_enter": press_enter})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to type text: {exc}"
@@ -245,8 +236,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"press_keys('{keys}')")
             try:
-                from tools.registry import execute_tool
-                result = execute_tool("press_keys", {"keys": keys})
+                result = self.execute_registered_tool("press_keys", {"keys": keys})
                 return result.to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to press keys '{keys}': {exc}"
@@ -257,13 +247,12 @@ class ToolExecutor:
             """Clicks mouse at coordinates (x, y) or at current cursor position if omitted."""
             self.last_tool_steps.append(f"click({x}, {y})")
             try:
-                from tools.registry import execute_tool
                 args = {}
                 if x is not None:
                     args["x"] = x
                 if y is not None:
                     args["y"] = y
-                return execute_tool("click", args).to_llm_string()
+                return self.execute_registered_tool("click", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to click: {exc}"
 
@@ -273,8 +262,7 @@ class ToolExecutor:
             """Scrolls mouse wheel up (positive integer) or down (negative integer)."""
             self.last_tool_steps.append(f"scroll({clicks})")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("scroll", {"clicks": clicks}).to_llm_string()
+                return self.execute_registered_tool("scroll", {"clicks": clicks}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to scroll: {exc}"
 
@@ -297,8 +285,7 @@ class ToolExecutor:
             """Edits a file by replacing target_text with replacement_text."""
             self.last_tool_steps.append(f"edit_file('{file_path}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("edit_file", {
+                return self.execute_registered_tool("edit_file", {
                     "file_path": file_path,
                     "target_text": target_text,
                     "replacement_text": replacement_text,
@@ -327,8 +314,7 @@ class ToolExecutor:
             """Captures a full screenshot of the active desktop screen."""
             self.last_tool_steps.append("take_screenshot")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("take_screenshot").to_llm_string()
+                return self.execute_registered_tool("take_screenshot").to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to take screenshot: {exc}"
 
@@ -338,8 +324,7 @@ class ToolExecutor:
             """Analyzes the computer screen and answers a question about what is currently visible."""
             self.last_tool_steps.append(f"describe_screen('{question}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("describe_screen", {"question": question}).to_llm_string()
+                return self.execute_registered_tool("describe_screen", {"question": question}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to describe screen: {exc}"
 
@@ -349,8 +334,7 @@ class ToolExecutor:
             """Saves an important note, reminder, or piece of information into persistent memory."""
             self.last_tool_steps.append(f"save_note('{title}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("save_note", {"title": title, "content": content}).to_llm_string()
+                return self.execute_registered_tool("save_note", {"title": title, "content": content}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to save note: {exc}"
 
@@ -360,8 +344,7 @@ class ToolExecutor:
             """Searches previously saved notes and memory for a keyword or topic."""
             self.last_tool_steps.append(f"search_notes('{query}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("search_notes", {"query": query}).to_llm_string()
+                return self.execute_registered_tool("search_notes", {"query": query}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to search notes: {exc}"
 
@@ -375,8 +358,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"set_volume({level})")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("set_volume", {"level": level}).to_llm_string()
+                return self.execute_registered_tool("set_volume", {"level": level}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to set volume: {exc}"
 
@@ -390,8 +372,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"set_brightness({level})")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("set_brightness", {"level": level}).to_llm_string()
+                return self.execute_registered_tool("set_brightness", {"level": level}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to set brightness: {exc}"
 
@@ -401,8 +382,7 @@ class ToolExecutor:
             """Immediately locks the Windows workstation screen."""
             self.last_tool_steps.append("lock_screen")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("lock_screen").to_llm_string()
+                return self.execute_registered_tool("lock_screen").to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to lock screen: {exc}"
 
@@ -412,8 +392,7 @@ class ToolExecutor:
             """Retrieves battery charge percentage, charging status, and remaining power time."""
             self.last_tool_steps.append("battery")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("battery").to_llm_string()
+                return self.execute_registered_tool("battery").to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to inspect battery: {exc}"
 
@@ -427,8 +406,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append("list_windows")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("list_windows", {"include_empty": include_empty}).to_llm_string()
+                return self.execute_registered_tool("list_windows", {"include_empty": include_empty}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to list windows: {exc}"
 
@@ -442,8 +420,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"focus_window('{title}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("focus_window", {"title": title}).to_llm_string()
+                return self.execute_registered_tool("focus_window", {"title": title}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to focus window: {exc}"
 
@@ -457,8 +434,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"minimize_window('{title}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("minimize_window", {"title": title}).to_llm_string()
+                return self.execute_registered_tool("minimize_window", {"title": title}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to minimize window: {exc}"
 
@@ -468,8 +444,7 @@ class ToolExecutor:
             """Reads and returns the current text content stored in the system clipboard."""
             self.last_tool_steps.append("clipboard_read")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("clipboard_read").to_llm_string()
+                return self.execute_registered_tool("clipboard_read").to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to read clipboard: {exc}"
 
@@ -483,8 +458,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"clipboard_write('{text}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("clipboard_write", {"text": text}).to_llm_string()
+                return self.execute_registered_tool("clipboard_write", {"text": text}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to write clipboard: {exc}"
 
@@ -494,9 +468,8 @@ class ToolExecutor:
             """Analyzes the screen specifically for error messages, stack traces, or dialogs."""
             self.last_tool_steps.append("explain_screen_error")
             try:
-                from tools.registry import execute_tool
                 args = {"question": question} if question else {}
-                return execute_tool("explain_screen_error", args).to_llm_string()
+                return self.execute_registered_tool("explain_screen_error", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to explain screen error: {exc}"
 
@@ -510,8 +483,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"click_element('{description}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("click_element", {"description": description}).to_llm_string()
+                return self.execute_registered_tool("click_element", {"description": description}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to click element: {exc}"
 
@@ -525,8 +497,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"open_file('{file_path}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("open_file", {"file_path": file_path}).to_llm_string()
+                return self.execute_registered_tool("open_file", {"file_path": file_path}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to open file '{file_path}': {exc}"
 
@@ -540,8 +511,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"open_settings_page('{page}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("open_settings_page", {"page": page}).to_llm_string()
+                return self.execute_registered_tool("open_settings_page", {"page": page}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to open settings page '{page}': {exc}"
 
@@ -556,8 +526,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"do_on_screen('{goal}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("do_on_screen", {"goal": goal, "max_steps": max_steps}).to_llm_string()
+                return self.execute_registered_tool("do_on_screen", {"goal": goal, "max_steps": max_steps}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to execute task on screen: {exc}"
 
@@ -572,8 +541,7 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"explain_code_on_screen(task='{task}')")
             try:
-                from tools.registry import execute_tool
-                return execute_tool("explain_code_on_screen", {"task": task, "active_window": active_window}).to_llm_string()
+                return self.execute_registered_tool("explain_code_on_screen", {"task": task, "active_window": active_window}).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to explain code on screen: {exc}"
 
@@ -598,7 +566,6 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"create_pdf('{title}')")
             try:
-                from tools.registry import execute_tool
                 args = {
                     "title": title,
                     "sections": sections,
@@ -607,7 +574,7 @@ class ToolExecutor:
                     "out_dir": out_dir,
                 }
                 args.update(kwargs)
-                return execute_tool("create_pdf", args).to_llm_string()
+                return self.execute_registered_tool("create_pdf", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to create PDF '{title}': {exc}"
 
@@ -632,7 +599,6 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"create_docx('{title}')")
             try:
-                from tools.registry import execute_tool
                 args = {
                     "title": title,
                     "sections": sections,
@@ -641,7 +607,7 @@ class ToolExecutor:
                     "out_dir": out_dir,
                 }
                 args.update(kwargs)
-                return execute_tool("create_docx", args).to_llm_string()
+                return self.execute_registered_tool("create_docx", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to create Word document '{title}': {exc}"
 
@@ -666,7 +632,6 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"create_pptx('{title}')")
             try:
-                from tools.registry import execute_tool
                 args = {
                     "title": title,
                     "sections": sections,
@@ -675,7 +640,7 @@ class ToolExecutor:
                     "out_dir": out_dir,
                 }
                 args.update(kwargs)
-                return execute_tool("create_pptx", args).to_llm_string()
+                return self.execute_registered_tool("create_pptx", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to create PowerPoint presentation '{title}': {exc}"
 
@@ -703,7 +668,6 @@ class ToolExecutor:
             clean_t = (topic or kwargs.get("title") or kwargs.get("prompt") or "").strip()
             self.last_tool_steps.append(f"create_document('{clean_t}', kind='{kind}')")
             try:
-                from tools.registry import execute_tool
                 args = {
                     "topic": clean_t,
                     "kind": kind,
@@ -713,7 +677,7 @@ class ToolExecutor:
                     "out_dir": out_dir,
                 }
                 args.update(kwargs)
-                return execute_tool("create_document", args).to_llm_string()
+                return self.execute_registered_tool("create_document", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to create document for '{clean_t}': {exc}"
 
@@ -775,7 +739,6 @@ class ToolExecutor:
             """
             self.last_tool_steps.append(f"youtube_control(action='{action}', query={query!r})")
             try:
-                from tools.registry import execute_tool
                 args = {
                     "action": action,
                     "query": query,
@@ -783,7 +746,7 @@ class ToolExecutor:
                     "index": index,
                     "scroll_amount": scroll_amount,
                 }
-                return execute_tool("youtube_control", args).to_llm_string()
+                return self.execute_registered_tool("youtube_control", args).to_llm_string()
             except Exception as exc:
                 return f"[FAILED] Failed to control YouTube: {exc}"
 

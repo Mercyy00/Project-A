@@ -1,5 +1,6 @@
 """Verification tests for the 10-issue architectural & modularization refactor."""
 
+import ast
 import json
 from pathlib import Path
 import pytest
@@ -65,3 +66,17 @@ def test_validate_tool_enforces_base_tool_contract() -> None:
 
     tool = GoodTool()
     assert validate_tool(tool) is tool
+
+
+def test_discovered_tool_wrappers_use_the_central_execution_gateway() -> None:
+    """Only the central gateway may call the raw registry executor."""
+    source_path = Path("core/tool_executor.py")
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    direct_calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "execute_tool"
+    ]
+    assert len(direct_calls) == 1
+    assert direct_calls[0].lineno == 61
