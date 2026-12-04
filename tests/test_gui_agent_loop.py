@@ -11,11 +11,19 @@ from unittest.mock import MagicMock, patch
 from PIL import Image
 
 from vision.loop import GuiAgent, GuiAgentTool
+from vision.privacy import vision_privacy_guard
 from tools.base import ToolResult
 
 
 class TestGuiAgentGuardrails:
     """Test guardrails against destructive commands and safety stops."""
+
+    @pytest.fixture(autouse=True)
+    def _grant_screen_consent_for_gui_tests(self, monkeypatch):
+        monkeypatch.setenv("VISION_PAUSED", "0")
+        vision_privacy_guard.grant_consent("screen")
+        yield
+        vision_privacy_guard.revoke_consent("screen")
 
     def test_destructive_command_detection(self):
         agent = GuiAgent()
@@ -52,6 +60,13 @@ class TestGuiAgentGuardrails:
 
 class TestGuiAgentLoopExecution:
     """Test full multi-turn look-decide-act loop with mock visual decisions."""
+
+    @pytest.fixture(autouse=True)
+    def _grant_screen_consent_for_gui_tests(self, monkeypatch):
+        monkeypatch.setenv("VISION_PAUSED", "0")
+        vision_privacy_guard.grant_consent("screen")
+        yield
+        vision_privacy_guard.revoke_consent("screen")
 
     @pytest.fixture
     def dummy_screenshot(self, tmp_path):
@@ -103,6 +118,13 @@ class TestGuiAgentLoopExecution:
 
 class TestGuiAgentTool:
     """Test GuiAgentTool BaseTool wrapper."""
+
+    @pytest.fixture(autouse=True)
+    def _grant_screen_consent_for_gui_tests(self, monkeypatch):
+        monkeypatch.setenv("VISION_PAUSED", "0")
+        vision_privacy_guard.grant_consent("screen")
+        yield
+        vision_privacy_guard.revoke_consent("screen")
 
     def test_tool_schema_and_execution(self, tmp_path):
         tool = GuiAgentTool()

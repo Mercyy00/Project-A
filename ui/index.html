@@ -2353,6 +2353,15 @@
         <input type="checkbox" id="settingsChimesCheck" checked>
         <span>Play subtle HUD audio chimes on missions & alerts</span>
       </label>
+      <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;color:var(--text-primary);cursor:pointer;margin-top:10px;">
+        <input type="checkbox" id="settingsScreenVisionConsentCheck">
+        <span>Allow screen vision when I explicitly request it during this session</span>
+      </label>
+      <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;color:var(--text-primary);cursor:pointer;margin-top:8px;">
+        <input type="checkbox" id="settingsCameraVisionConsentCheck">
+        <span>Allow webcam use when I explicitly request camera vision during this session</span>
+      </label>
+      <p id="screenVisionConsentStatus" style="font-size:11px;color:var(--text-secondary);margin:4px 0 10px;">Screen and camera vision are off by default. Enable only the access you want VAJRA to use.</p>
       <div class="form-field">
         <label for="settingsApiKeyInput">Update Gemini API Key (optional)</label>
         <input class="pill-input" id="settingsApiKeyInput" type="password" placeholder="AIza...">
@@ -2392,6 +2401,7 @@
         <video id="cameraVideo" autoplay playsinline muted></video>
         <canvas id="cameraSnapCanvas" style="display:none;"></canvas>
       </div>
+      <p style="font-size:11px;color:var(--text-secondary);margin:0 0 10px;">Camera access is requested by your browser. Frames are sent to Gemini only when you choose Capture &amp; Analyze or turn on Live Vision. Close this window to stop camera access.</p>
       <input class="pill-input" id="cameraPromptInput" value="Identify what is shown, read any visible text cleanly, and explain how you can help." placeholder="What should JARVIS inspect?">
       <div id="cameraResultBox" style="font-size:12.5px;color:var(--text-secondary);max-height:110px;overflow-y:auto;">Point your camera at notes, hardware, diagrams, or code and click Capture & Analyze.</div>
       <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
@@ -2521,6 +2531,9 @@
         toolCategory: 'All',
         deferredInstallPrompt: null,
         cameraStream: null,
+        cameraConsentGranted: false,
+        screenVisionConsent: false,
+        cameraVisionConsent: false,
         lastCameraAnalysis: '',
         hudState: 'idle',
       };
@@ -3732,6 +3745,10 @@
           ? 'Look live at what the user is holding in their hand or doing right now. Reply in 1-2 short, natural spoken sentences.'
           : (customPrompt || defaultPrompt);
 
+        if (!state.cameraConsentGranted) {
+          if (!spoken) resBox.textContent = 'Grant camera permission in the browser before analyzing a frame.';
+          return;
+        }
         if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
@@ -3744,7 +3761,7 @@
           const res = await fetch('/api/camera/analyze', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt, image_b64 }),
+            body: JSON.stringify({ prompt, image_b64, consent_granted: state.cameraConsentGranted === true }),
           });
           const d = await res.json();
           if (d.success && d.analysis) {
@@ -3809,6 +3826,8 @@
                 setTimeout(resolve, 1500);
               });
             }
+            // Reaching this point means the browser granted getUserMedia permission.
+            state.cameraConsentGranted = true;
             if (autoLive === true) {
               startLiveVisionLoop();
             }
@@ -3827,6 +3846,7 @@
           state.cameraStream.getTracks().forEach((t) => t.stop());
           state.cameraStream = null;
         }
+        state.cameraConsentGranted = false;
       }
 
       document.getElementById('cameraBtn').addEventListener('click', () => openCameraModal(false));
@@ -3903,6 +3923,8 @@
       }
 
       document.getElementById('settingsNavBtn').addEventListener('click', () => {
+        document.getElementById('settingsScreenVisionConsentCheck').checked = state.screenVisionConsent;
+        document.getElementById('settingsCameraVisionConsentCheck').checked = state.cameraVisionConsent;
         document.getElementById('settingsModal').classList.add('open');
       });
       document.getElementById('closeSettingsBtn').addEventListener('click', () => closeModal('settingsModal'));
@@ -3968,6 +3990,8 @@
         state.autoSpeech = document.getElementById('settingsAutoSpeechCheck').checked;
         state.chimesEnabled = document.getElementById('settingsChimesCheck').checked;
         state.theme = document.getElementById('settingsThemeSelect').value;
+        const requestedScreenVisionConsent = document.getElementById('settingsScreenVisionConsentCheck').checked;
+        const requestedCameraVisionConsent = document.getElementById('settingsCameraVisionConsentCheck').checked;
 
         localStorage.setItem('jarvis_lang', state.voiceLang);
         localStorage.setItem('jarvis_auto_speech', String(state.autoSpeech));
@@ -3977,6 +4001,32 @@
         document.getElementById('chimeToggleBtn').textContent = state.chimesEnabled ? 'Chimes: On' : 'Chimes: Off';
 
         const key = document.getElementById('settingsApiKeyInput').value.trim();
+        try {
+          const [screenConsentResponse, cameraConsentResponse] = await Promise.all([
+            fetch('/api/vision/consent', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ granted: requestedScreenVisionConsent, scope: 'screen' })
+            }),
+            fetch('/api/vision/consent', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ granted: requestedCameraVisionConsent, scope: 'camera' })
+            })
+          ]);
+          if (!screenConsentResponse.ok || !cameraConsentResponse.ok) {
+            document.getElementById('screenVisionConsentStatus').textContent = 'Could not update screen vision permission. Check the HUD authorization and try again.';
+            return;
+          }
+          state.screenVisionConsent = requestedScreenVisionConsent;
+          state.cameraVisionConsent = requestedCameraVisionConsent;
+          document.getElementById('screenVisionConsentStatus').textContent =
+            `Screen vision: ${state.screenVisionConsent ? 'ON' : 'OFF'} · Camera vision: ${state.cameraVisionConsent ? 'ON' : 'OFF'} for this session.`;
+        } catch (err) {
+          document.getElementById('screenVisionConsentStatus').textContent = 'Could not update screen vision permission.';
+          return;
+        }
+
         if (key) {
           await fetch('/api/config/set-key', {
             method: 'POST',

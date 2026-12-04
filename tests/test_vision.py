@@ -54,6 +54,18 @@ from vision.tools import (
 )
 
 
+
+
+@pytest.fixture(autouse=True)
+def _grant_consent_for_legacy_vision_tests(monkeypatch: pytest.MonkeyPatch):
+    """Keep legacy integration tests explicit while production defaults stay opt-in."""
+    from vision.privacy import vision_privacy_guard
+
+    monkeypatch.setenv("VISION_PAUSED", "0")
+    vision_privacy_guard.grant_consent()
+    yield
+    vision_privacy_guard.revoke_consent()
+
 # ---------------------------------------------------------------------------
 # 1. Day 1 Tests (Sun 18 Oct): Hello Screenshot Setup
 # ---------------------------------------------------------------------------
@@ -164,7 +176,7 @@ def test_clean_temp_vision_keeps_max_ten(tmp_path: Path, monkeypatch: pytest.Mon
 def test_vision_paused_raises_permission_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify setting VISION_PAUSED=1 prevents screen capture."""
     monkeypatch.setenv("VISION_PAUSED", "1")
-    with pytest.raises(PermissionError, match="Screen capture is currently paused"):
+    with pytest.raises(PermissionError, match="paused by user privacy mode"):
         take_screenshot()
 
 
@@ -212,7 +224,7 @@ def test_describe_screen_missing_api_key(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_describe_screen_privacy_paused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify describe_screen respects VISION_PAUSED=1 privacy mode."""
     monkeypatch.setenv("VISION_PAUSED", "1")
-    with pytest.raises(PermissionError, match="Screen vision is currently paused"):
+    with pytest.raises(PermissionError, match="paused by user privacy mode"):
         describe_screen(question="What is on screen?")
 
 

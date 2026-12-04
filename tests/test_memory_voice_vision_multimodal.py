@@ -99,6 +99,8 @@ def test_vision_privacy_consent_pause_indicator_redaction_and_retention(tmp_path
     indicators = []
     guard.register_indicator(lambda active, src: indicators.append((active, src)))
 
+    assert guard.can_capture()[0] is False
+    guard.grant_consent("screen")
     assert guard.can_capture() == (True, None)
     guard.emit_indicator(True, "screen")
     assert indicators[-1] == (True, "screen")
@@ -107,9 +109,9 @@ def test_vision_privacy_consent_pause_indicator_redaction_and_retention(tmp_path
     assert guard.can_capture()[0] is False
     guard.resume()
 
-    guard.revoke_consent()
+    guard.revoke_consent("screen")
     assert guard.can_capture()[0] is False
-    guard.grant_consent()
+    guard.grant_consent("screen")
     assert guard.can_capture() == (True, None)
 
     redacted = guard.filter_sensitive_text("My key is AIzaSyABCDEF1234567890XYZ_12345")

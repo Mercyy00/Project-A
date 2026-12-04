@@ -40,11 +40,14 @@ All tools in this module subclass `BaseTool` (from `tools/base.py`) and export a
 
 ## 3. Privacy, Security & Safety Controls
 
-### 3.1 The `VISION_PAUSED` Privacy Switch
-To protect sensitive user information (passwords, online banking, private conversations):
-- Set the environment variable `VISION_PAUSED=1` in `.env` or the operating system.
-- When active, every vision function (`take_screenshot`, `describe_screen`, `explain_screen_error`, `locate_element`, `do_on_screen`, `explain_code_on_screen`) immediately aborts with a `PermissionError`.
-- All vision tools return a structured `ToolResult(success=False, message="Screen capture is currently paused by user privacy mode (VISION_PAUSED=1).")` without capturing or transmitting any screen data.
+### 3.1 Explicit Consent and the `VISION_PAUSED` Privacy Switch
+Vision consent is opt-in. Creating or importing the vision module does not grant permission.
+- Screen and camera permissions are separate scopes. Screen workflows require `vision_privacy_guard.grant_consent(\"screen\")`; local webcam tools require `grant_consent(\"camera\")`. Use `revoke_consent(scope)` to withdraw either permission.
+- The authenticated `POST /api/vision/consent` endpoint accepts `{\"granted\": true, \"scope\": \"screen\"}` or `{\"granted\": false, \"scope\": \"screen\"}`. Use `scope: \"camera\"` for webcam permission.
+- The HUD settings panel exposes separate session-only screen and camera consent toggles. Camera analysis from the physical-camera modal additionally requires the browser's own camera permission and a one-operation acknowledgement.
+- Set `VISION_PAUSED=1` in `.env` or the operating system as an emergency deny switch. It overrides persistent and one-operation consent.
+- Every screen entry point checks the same privacy guard, including calls that provide an existing screenshot path, so a saved image cannot bypass the consent gate.
+- Screen capture indicators turn on for the capture session and are cleared in a `finally` path on success or failure.
 
 ### 3.2 Privacy Notice
 > **Important Privacy Notice**: Screenshots processed by multimodal vision functions are transmitted securely over TLS to Google Gemini.
@@ -81,6 +84,7 @@ On Windows systems with display scaling (125%, 150%, 175%, 200%):
 
 ### 5.1 Python API
 ```python
+from vision.privacy import vision_privacy_guard
 from vision.screen import (
     take_screenshot,
     describe_screen,
@@ -90,7 +94,8 @@ from vision.screen import (
     explain_code_on_screen,
 )
 
-# 1. Capture screen cropped to active window
+# 1. Grant session consent, then capture screen cropped to active window
+vision_privacy_guard.grant_consent("screen")
 path = take_screenshot(active_window=True)
 print("Saved to:", path)
 
@@ -113,6 +118,9 @@ print("Actions performed:\n", summary)
 
 # 6. Read and fix visible code
 code_fixes = explain_code_on_screen(task="fix")
+
+# Revoke permission when finished
+vision_privacy_guard.revoke_consent("screen")
 print("Code Diagnosis & Fixes:\n", code_fixes)
 ```
 
@@ -139,7 +147,8 @@ print(res_code.message)
 
 | Issue / Error | Likely Cause | Solution |
 |---------------|--------------|----------|
-| `PermissionError: Screen capture is currently paused...` | `VISION_PAUSED=1` is set in `.env` | Set `VISION_PAUSED=0` or unset it in `.env` to resume vision. |
+| `PermissionError: Vision capture requires explicit user consent` | The session consent toggle is off | Enable the screen or camera consent toggle in VAJRA Settings, depending on the requested feature. |
+| `PermissionError: Vision capture is paused...` | `VISION_PAUSED=1` is set in `.env` | Set `VISION_PAUSED=0` or unset it in `.env` to resume vision. |
 | `GEMINI_API_KEY is missing or invalid` | Gemini vision credentials are not configured | Add `GEMINI_API_KEY` to `.env`. |
 | `ScreenShotError: BitBlt failed` | Thread desktop access restricted on Windows | `_ensure_desktop_access()` binds desktop handles automatically; ensure the Windows session is unlocked. |
 | Click misses target on high-DPI display | Coordinate scaling mismatch | Run `python vision/test_scaling.py` to confirm calibration; ensure display scaling is set to standard 100%, 125%, or 150%. |
