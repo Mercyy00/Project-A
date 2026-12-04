@@ -13,11 +13,9 @@ Supports dynamic auto-loading of plugin modules from other team members.
 
 
 import importlib
-
 import logging
-
+import pkgutil
 import threading
-
 from typing import Any, Callable, Dict, List, Optional
 
 from tools.base import BaseTool, ToolResult
@@ -296,37 +294,53 @@ tools: Dict[str, BaseTool] = TOOL_REGISTRY
 
 
 
-def register_tool(tool: BaseTool) -> None:
-
-    """Registers a BaseTool instance in the registry by name.
+PLUGIN_DISCOVERY_ERRORS: List[Dict[str, str]] = []
 
 
+def validate_tool(tool: Any) -> BaseTool:
+    """Validate that a plugin tool conforms to the BaseTool interface contract.
 
     Args:
+        tool: Candidate tool object to validate.
 
-        tool: An instance of BaseTool to register.
-
-
+    Returns:
+        The validated BaseTool instance.
 
     Raises:
-
-        TypeError: If tool is not an instance of BaseTool.
-
-        ValueError: If tool.name is empty or invalid.
-
+        TypeError: If tool is not a BaseTool instance.
+        ValueError: If tool.name, run(), or get_schema() is invalid.
     """
-
     if not isinstance(tool, BaseTool):
-
         raise TypeError(f"Expected BaseTool instance, got {type(tool).__name__}")
 
     if not getattr(tool, "name", None) or not isinstance(tool.name, str) or not tool.name.strip():
-
         raise ValueError("Tool name must be a non-empty string.")
 
+    if not callable(getattr(tool, "run", None)):
+        raise ValueError(f"Tool '{tool.name}' must define a callable run() method.")
+
+    schema = tool.get_schema()
+    if not isinstance(schema, dict) or not schema.get("name"):
+        raise ValueError(f"Tool '{tool.name}' must return a valid schema dict from get_schema().")
+
+    if not getattr(tool, "description", None) or not isinstance(tool.description, str) or not tool.description.strip():
+        logger.warning("Tool '%s' has an empty description; LLM tool selection may degrade.", tool.name)
+
+    return tool
 
 
-    TOOL_REGISTRY[tool.name] = tool
+def register_tool(tool: BaseTool) -> None:
+    """Registers a validated BaseTool instance in the registry by name.
+
+    Args:
+        tool: An instance of BaseTool to register.
+
+    Raises:
+        TypeError: If tool is not an instance of BaseTool.
+        ValueError: If tool.name or contract methods are invalid.
+    """
+    validated = validate_tool(tool)
+    TOOL_REGISTRY[validated.name] = validated
 
 
 
@@ -482,80 +496,69 @@ def describe_tool_action(
     if tool == "search_web":
         q = str(a.get("query") or "").strip()[:28]
         return _verb(f"Searching web for '{q}'", f"Searched '{q}'")
+    if tool == "vajra_protocol":
+        act = str(a.get("action") or "start").strip().lower()
+        if act == "exit":
+            return _verb("Closing VAJRA Presentation Protocol", "Exited VAJRA Protocol")
+        return _verb("Activating VAJRA Presentation Protocol", "Activated VAJRA Presentation Protocol")
 
     pretty = tool.replace("_", " ").strip().title() or "Task"
     return f"{pretty} completed" if completed else f"Running {pretty}..."
 
 
-def execute_tool(name: str, args: Optional[Dict[str, Any]] = None) -> ToolResult:
+def execute_tool(
+    name: str,
+    args: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
+    timeout_seconds: Optional[float] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> ToolResult:
+    """Executes a registered tool safely under timeout and idempotency policies."""
+    from core.execution_guard import default_idempotency_store, default_timeout_policy
 
-    """Executes a registered tool safely and catches unknown tool errors.
-
-
-
-    Args:
-
-        name: The name or identifier of the tool to execute.
-
-        args: Dictionary of keyword arguments to pass to the tool (defaults to empty dict).
-
-
-
-    Returns:
-
-        ToolResult: Result of the tool execution, or failure ToolResult on error.
-
-    """
+    execution_id = default_idempotency_store.new_execution_id()
 
     try:
-
         if not name or not isinstance(name, str):
-
             return ToolResult(
-
                 success=False,
-
                 data=None,
-
-                message="Tool name must be a non-empty string."
-
+                message="Tool name must be a non-empty string.",
+                error_code="INVALID_TOOL_NAME",
+                execution_id=execution_id,
             )
-
-
 
         tool = TOOL_REGISTRY.get(name)
-
         if not tool:
-
             available_tools = ", ".join(sorted(k for k in TOOL_REGISTRY.keys()))
-
             return ToolResult(
-
                 success=False,
-
                 data=None,
-
-                message=f"Unknown tool '{name}'. Available tools: {available_tools}."
-
+                message=f"Unknown tool '{name}'. Available tools: {available_tools}.",
+                error_code="UNKNOWN_TOOL",
+                execution_id=execution_id,
             )
 
-
-
-        call_args = args if args is not None else {}
-
-        if not isinstance(call_args, dict):
-
+        raw_args = args if args is not None else {}
+        if not isinstance(raw_args, dict):
             return ToolResult(
-
                 success=False,
-
                 data=None,
-
-                message=f"Arguments for tool '{name}' must be provided as a dictionary."
-
+                message=f"Arguments for tool '{name}' must be provided as a dictionary.",
+                error_code="INVALID_ARGUMENTS",
+                execution_id=execution_id,
             )
 
+        call_args = dict(raw_args)
+        explicit_idem = idempotency_key or call_args.pop("idempotency_key", None)
+        full_idem_key: Optional[str] = None
+        if explicit_idem:
+            full_idem_key = default_idempotency_store.build_key(name, call_args, str(explicit_idem))
+            cached = default_idempotency_store.get_completed(full_idem_key)
+            if cached is not None:
+                return cached
 
+        default_idempotency_store.record_start(execution_id, name, full_idem_key)
 
         with _TOOL_PROGRESS_LOCK:
             listener = _TOOL_PROGRESS_LISTENER
@@ -565,7 +568,15 @@ def execute_tool(name: str, args: Optional[Dict[str, Any]] = None) -> ToolResult
             except Exception:
                 pass
 
-        res = tool.run(**call_args)
+        res = default_timeout_policy.run_with_timeout(
+            tool_name=name,
+            fn=tool.run,
+            call_args=call_args,
+            execution_id=execution_id,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+        )
+        default_idempotency_store.record_result(execution_id, res)
 
         with _TOOL_PROGRESS_LOCK:
             listener_after = _TOOL_PROGRESS_LISTENER
@@ -577,31 +588,35 @@ def execute_tool(name: str, args: Optional[Dict[str, Any]] = None) -> ToolResult
 
         return res
 
-
-
     except TypeError as te:
+        from core.observability import actionable_error_result
 
-        return ToolResult(
-
-            success=False,
-
-            data=None,
-
-            message=f"Invalid arguments for tool '{name}': {str(te)}"
-
+        err_res = actionable_error_result(
+            logger,
+            error_code="INVALID_ARGUMENTS",
+            user_message=f"Invalid arguments for tool '{name}': {str(te)}",
+            execution_id=execution_id,
+            retryable=False,
+            exc=te,
+            tool_name=name,
         )
+        default_idempotency_store.record_result(execution_id, err_res)
+        return err_res
 
     except Exception as e:
+        from core.observability import actionable_error_result
 
-        return ToolResult(
-
-            success=False,
-
-            data=None,
-
-            message=f"Unexpected error executing tool '{name}': {str(e)}"
-
+        err_res = actionable_error_result(
+            logger,
+            error_code="EXECUTION_ERROR",
+            user_message=f"Unexpected error executing tool '{name}': {str(e)}",
+            execution_id=execution_id,
+            retryable=True,
+            exc=e,
+            tool_name=name,
         )
+        default_idempotency_store.record_result(execution_id, err_res)
+        return err_res
 
 
 
@@ -615,59 +630,78 @@ execute = execute_tool
 
 
 
-def auto_load_module_tools() -> None:
+def discover_plugin_modules(packages: Optional[List[str]] = None) -> List[str]:
+    """Discover candidate plugin modules across known assistant packages.
 
-    """Auto-loads TOOLS from vision.tools, creator.tools, messaging.tools, and memory.tools.
+    Args:
+        packages: Optional list of top-level package names to scan.
 
-
-
-    At import time, for module_name in ['vision.tools', 'creator.tools', 'messaging.tools', 'memory.tools']:
-
-    try importlib.import_module(module_name); for every tool in module.TOOLS call register_tool(tool).
-
-    Ignore only ModuleNotFoundError for that module; log any other exception and continue.
-
+    Returns:
+        Ordered list of discovered module import paths.
     """
-
-    modules_to_load: List[str] = [
-
-        "vision.tools",
-
-        "creator.tools",
-
-        "messaging.tools",
-
-        "memory.tools",
-
-    ]
-
-    for module_name in modules_to_load:
-
+    target_packages = packages or ["vision", "creator", "messaging", "memory"]
+    discovered: List[str] = []
+    for pkg_name in target_packages:
         try:
-
-            mod = importlib.import_module(module_name)
-
-            for attr_name in ("TOOLS", "CAMERA_TOOLS"):
-                tools_list = getattr(mod, attr_name, None)
-
-                if tools_list:
-
-                    for tool in tools_list:
-
-                        if isinstance(tool, BaseTool):
-
-                            register_tool(tool)
-
+            pkg = importlib.import_module(pkg_name)
         except ModuleNotFoundError:
-
-            # Ignore only ModuleNotFoundError for that module
-
+            continue
+        except Exception as exc:
+            logger.warning("Skipping package '%s' during plugin discovery: %s", pkg_name, exc)
             continue
 
+        pkg_paths = getattr(pkg, "__path__", None)
+        if not pkg_paths:
+            continue
+        for _, mod_name, is_pkg in pkgutil.iter_modules(pkg_paths, prefix=f"{pkg_name}."):
+            if not is_pkg and not mod_name.rsplit(".", 1)[-1].startswith("test_"):
+                discovered.append(mod_name)
+    return discovered
+
+
+def auto_load_module_tools() -> None:
+    """Discover and register validated TOOLS plugins from core and feature packages.
+
+    Combines explicit canonical plugin modules with pkgutil-discovered modules
+    in `vision`, `creator`, `messaging`, and `memory`. Every discovered tool is
+    validated via `validate_tool()`. Invalid entries are logged and recorded in
+    `PLUGIN_DISCOVERY_ERRORS` rather than failing silently.
+    """
+    PLUGIN_DISCOVERY_ERRORS.clear()
+    explicit_modules: List[str] = [
+        "vision.tools",
+        "creator.tools",
+        "messaging.tools",
+        "memory.tools",
+        "tools.protocol_tool",
+        "tools.mission_tool",
+    ]
+    modules_to_load: List[str] = list(dict.fromkeys(explicit_modules + discover_plugin_modules()))
+
+    for module_name in modules_to_load:
+        try:
+            mod = importlib.import_module(module_name)
+            for attr_name in ("TOOLS", "CAMERA_TOOLS"):
+                tools_list = getattr(mod, attr_name, None)
+                if not tools_list:
+                    continue
+                if not isinstance(tools_list, (list, tuple)):
+                    msg = f"{module_name}.{attr_name} must be a list or tuple, got {type(tools_list).__name__}"
+                    logger.warning(msg)
+                    PLUGIN_DISCOVERY_ERRORS.append({"module": module_name, "error": msg})
+                    continue
+                for tool in tools_list:
+                    try:
+                        register_tool(tool)
+                    except (TypeError, ValueError) as val_err:
+                        msg = f"Invalid plugin tool in {module_name}.{attr_name}: {val_err}"
+                        logger.warning(msg)
+                        PLUGIN_DISCOVERY_ERRORS.append({"module": module_name, "error": msg})
+        except ModuleNotFoundError:
+            continue
         except Exception as e:
-
             logger.exception("Error loading tools from module '%s': %s", module_name, e)
-
+            PLUGIN_DISCOVERY_ERRORS.append({"module": module_name, "error": str(e)})
             continue
 
 

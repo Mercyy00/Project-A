@@ -1,69 +1,74 @@
+# Pinned Runtime & Deployment Requirements for Project JARVIS (VAJRA)
+# Full transitive lockfile: requirements.lock.txt
+
 # Core & LLM (Jay)
-google-genai>=1.0.0
-pydantic>=2.5.0
-python-dotenv>=1.0.0
-openpyxl>=3.1.5
+google-genai==2.33.0
+pydantic==2.14.1
+python-dotenv==1.2.4
+openpyxl==3.1.5
 
 # Backend & WebSockets (Rohit & Jay)
-fastapi>=0.110.0
-uvicorn[standard]>=0.28.0
-websockets>=12.0
-python-multipart>=0.0.32
+fastapi==0.162.0
+uvicorn[standard]==0.54.0
+websockets==17.3
+python-multipart==0.0.32
 
 # Native Desktop HUD & GUI (Rohit)
-PyQt6>=6.6.0
+PyQt6==6.11.0
 
 # System Automation & Telemetry (Abhijit)
-psutil>=5.9.0
-pyautogui>=0.9.54
-pillow>=10.2.0
-ddgs>=9.0.0
-pycaw>=20240210
-pygetwindow>=0.0.9
-pyperclip>=1.8.2
-comtypes>=1.2.0
-screen-brightness-control>=0.23.0
-pynput>=1.7.6
-apscheduler>=3.10.0
-beautifulsoup4>=4.12.0
-google-api-python-client>=2.100.0
-google-auth-oauthlib>=1.2.0
-google-auth-httplib2>=0.2.0
-google-auth>=2.28.0
-requests>=2.31.0
+psutil==7.2.2
+PyAutoGUI==0.9.54
+pillow==13.0.0
+ddgs==9.16.1
+pycaw==20260927
+PyGetWindow==0.0.9
+pyperclip==1.11.0
+comtypes==1.4.17
+screen-brightness-control>=0.23.0  # optional Windows DDC/CI helper
+pynput==1.8.2
+APScheduler==3.11.3
+beautifulsoup4==4.15.0
+google-api-python-client==2.201.0
+google-auth-oauthlib==1.5.0
+google-auth-httplib2==0.4.4
+google-auth==2.62.0
+requests==2.34.2
 
 # Memory & Storage (Rohit)
-aiosqlite>=0.20.0
-chromadb>=0.4.24
+aiosqlite==0.22.1
+chromadb==1.5.9
 
-# Voice & Audio (Aryan, Madhuri & Akanksha)
-sounddevice>=0.4.6
-numpy>=1.26.0
-edge-tts>=6.1.10
-soundfile>=0.12.0
-langdetect>=1.0.9
-faster-whisper>=1.0.0
-av<14
+# Voice & Audio (Aryan)
+sounddevice==0.5.6
+numpy==2.5.4
+edge-tts==7.3.1
+soundfile==0.14.0
+langdetect==1.0.9
+faster-whisper==1.2.1
+av==13.1.0
+pygame==2.6.1
+pyttsx3==2.99
 
 # Vision & Screen Understanding (Aryan)
-mss>=9.0.1
+mss==10.2.0
 
-# Desktop webview (optional, for PyWebView-based launcher)
-pywebview>=5.0.0
+# Desktop webview (optional)
+pywebview==6.2.1
 
 # Testing & Quality Assurance
-pytest>=8.0.0
-pytest-asyncio>=0.23.0
-httpx>=0.26.0
+pytest==9.1.1
+pytest-asyncio==1.4.0
+httpx==0.28.1
 
-# --- Trupti: Messaging ---
-pyTelegramBotAPI
-pywhatkit
-schedule
+# Messaging
+pyTelegramBotAPI==4.37.1
+pywhatkit==5.4
+schedule==1.2.2
 
-# --- Vidhita: Documents ---
-reportlab>=5.0.0
-pypdf>=5.0.0
-python-docx>=1.1.0
-python-pptx>=1.0.0
-matplotlib>=3.10.0
+# Documents
+reportlab==5.1.0
+pypdf==6.21.2
+python-docx==1.2.0
+python-pptx==1.0.2
+matplotlib==3.11.2

@@ -850,8 +850,12 @@ class BrowserControlTool(BaseTool):
                     pass
 
         try:
-            cmd = f"{shlex.quote(name)} {shlex.quote(url)}"
-            subprocess.Popen(cmd, shell=True)
-            return True
+            import shutil
+
+            exe = shutil.which(name)
+            if exe:
+                subprocess.Popen([exe, url])
+                return True
+            return False
         except Exception:
             return False

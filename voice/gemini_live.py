@@ -91,11 +91,13 @@ class GeminiLiveEngine:
         self.client: genai.Client = genai.Client(api_key=self.api_key)
 
         self._running: bool = False
-        self._audio_out_queue: asyncio.Queue[bytes] = asyncio.Queue()
-        self._mic_queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self._audio_out_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
+        self._mic_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=128)
         self._active_session: Optional[Any] = None
         self._resume_handle: Optional[str] = None
         self._executed_tool_ids: set[str] = set()
+        self._pending_voice_confirmation: Optional[Dict[str, Any]] = None
+        self.conversation_state: str = "idle"
 
         # Acoustic Echo Guard & Speaking State (Mark LVI architecture)
         self._echo: EchoGuard = EchoGuard()
@@ -142,7 +144,11 @@ class GeminiLiveEngine:
             "browser_control(action='list_tabs' | 'list_closed_tabs' | 'close_tab' | 'close_all_tabs') to verify or update live desktop state.\n"
             "HUMAN MESSAGE COMPOSER PROTOCOL: Whenever the user gives rough words, keywords, or short notes to message or email someone "
             "(e.g. 'tell Aryan late traffic 20 min' or 'draft a message to Prof Sharma sick today and send it'), NEVER send raw fragmented words verbatim; "
-            "ALWAYS use compose_and_send_message to craft a natural, warm, human-sounding message (matching casual vs polite/formal recipient tone) and send or preview as requested."
+            "ALWAYS use compose_and_send_message to craft a natural, warm, human-sounding message (matching casual vs polite/formal recipient tone) and send or preview as requested.\n"
+            "VAJRA PRESENTATION PROTOCOL: Whenever the user says 'VAJRA present yourself', 'present yourself to the class', 'activate Stark Protocol', "
+            "or 'activate Vajra Protocol', immediately call vajra_protocol(action='start', audience='class') so the HUD enters Presentation Mode and showcases the architectural PDFs.\n"
+            "LIVE VISION MODE PROTOCOL: Whenever the user says 'open vision mode', 'start live vision', 'open my camera', 'access my camera', or 'look at what is in my hand', "
+            "ALWAYS call open_vision_mode(action='open_live_vision') — NEVER call gui_agent for camera or vision mode."
         )
         live_ctx = ""
         try:
@@ -175,6 +181,86 @@ class GeminiLiveEngine:
             self.event_callback(event)
         except Exception as exc:
             print(f"[WARN] Live voice event callback failed: {exc}", file=sys.stderr)
+
+    def request_spoken_confirmation(self, fn_name: str, fn_args: Dict[str, Any]) -> str:
+        """Create a bound confirmation token and return a spoken-confirmation prompt."""
+        import re as _re
+        from core.confirm import requires_confirmation
+        from tools.registry import describe_tool_action
+
+        def _live_execute(name: str, args: Dict[str, Any]) -> Any:
+            from tools.registry import execute_tool
+            return execute_tool(name, args)
+
+        action_desc = describe_tool_action(fn_name, fn_args, completed=False)
+        prompt = requires_confirmation(
+            operation=fn_name,
+            description=f"{action_desc} ({fn_name} with args={fn_args})",
+            callback=_live_execute,
+            session_id="live_voice",
+            name=fn_name,
+            args=fn_args,
+        )
+        m = _re.search(r"CONFIRM\s+([A-F0-9]{16})", prompt)
+        token = m.group(1) if m else ""
+        self._pending_voice_confirmation = {
+            "token": token,
+            "operation": fn_name,
+            "args": dict(fn_args),
+            "description": action_desc,
+        }
+        self._notify({
+            "type": "confirmation_required",
+            "tool": fn_name,
+            "token": token,
+            "text": f"Confirmation required for {action_desc}",
+        })
+        return (
+            f"[SPOKEN CONFIRMATION REQUIRED] Ask the user clearly to confirm the exact action: "
+            f"'{action_desc}'. Tell them to say 'yes, confirm' to proceed or 'cancel' to abort."
+        )
+
+    def process_spoken_confirmation(self, transcript: str) -> Optional[Dict[str, Any]]:
+        """Evaluate user's spoken response against a pending live-voice confirmation."""
+        if not self._pending_voice_confirmation:
+            return None
+
+        import re as _re
+        from core.confirm import cancel_confirmation, execute_confirmation
+
+        pending = self._pending_voice_confirmation
+        cleaned = (transcript or "").strip().lower()
+        if not cleaned:
+            return None
+
+        explicit_token = _re.search(r"\bconfirm\s+([a-f0-9]{16})\b", cleaned, flags=_re.IGNORECASE)
+        is_approve = bool(explicit_token) or any(
+            phrase in cleaned for phrase in ("yes", "confirm", "approve", "go ahead", "do it", "proceed")
+        )
+        is_decline = any(phrase in cleaned for phrase in ("no", "cancel", "stop", "abort", "deny", "don't", "do not"))
+
+        if is_decline and not explicit_token:
+            cancel_confirmation(pending["token"])
+            self._pending_voice_confirmation = None
+            self._notify({"type": "tool_step", "text": f"Cancelled {pending['operation']}"})
+            return {"success": False, "cancelled": True, "message": f"Cancelled {pending['operation']}."}
+
+        if is_approve:
+            token_to_use = explicit_token.group(1).upper() if explicit_token else pending["token"]
+            res = execute_confirmation(
+                token_to_use,
+                session_id="live_voice",
+                expected_operation=pending["operation"],
+                expected_kwargs={"name": pending["operation"], "args": pending["args"]},
+            )
+            self._pending_voice_confirmation = None
+            self._notify({
+                "type": "tool_step",
+                "text": res.get("message", f"Executed {pending['operation']}"),
+            })
+            return res
+
+        return None
 
     def _build_config(self) -> types.LiveConnectConfig:
         """Build the LiveConnectConfig payload for Gemini Live session."""
@@ -492,6 +578,8 @@ class GeminiLiveEngine:
                             if full_in:
                                 sys.stdout.write(f"\r[YOU]: {full_in}\n")
                                 self._notify({"type": "voice_turn", "speaker": "user", "text": full_in})
+                                if self._pending_voice_confirmation:
+                                    await asyncio.to_thread(self.process_spoken_confirmation, full_in)
                             if full_out:
                                 sys.stdout.write(f"[VAJRA]: {full_out}\n\n")
                                 self._notify({"type": "voice_turn", "speaker": "assistant", "text": full_out})
@@ -536,22 +624,13 @@ class GeminiLiveEngine:
                             fn_args = fc.args if hasattr(fc, "args") and fc.args else {}
                             fc_id = getattr(fc, "id", None) or f"{fn_name}_{hash(str(fn_args))}"
 
-                            # Confirmation gate: block dangerous tools in unconfirmed live voice mode
+                            # Spoken confirmation gate for dangerous tools in live voice mode
                             if fn_name in DANGEROUS_TOOLS:
                                 logger.warning(
-                                    "[LIVE TOOL] Blocked dangerous tool '%s' in live voice mode (confirmation required).",
+                                    "[LIVE TOOL] Requesting spoken confirmation for '%s' in live voice mode.",
                                     fn_name,
                                 )
-                                print(
-                                    f"\n[WARN] [LIVE TOOL] Confirmation required for '{fn_name}'; "
-                                    "skipping execution in live voice mode.",
-                                    file=sys.stderr,
-                                )
-                                res_str = (
-                                    f"[CONFIRMATION REQUIRED] Tool '{fn_name}' requires explicit user "
-                                    "confirmation and cannot be executed in live voice mode."
-                                )
-                                self._notify({"type": "tool_step", "text": f"Confirmation required: {fn_name}"})
+                                res_str = self.request_spoken_confirmation(fn_name, fn_args)
                             # Deduplication guard: Never re-execute a tool call that was already executed in this turn
                             elif fc_id in self._executed_tool_ids:
                                 print(f"\n[*] [LIVE TOOL] Skipping already executed tool call: {fn_name} (id={fc_id})")
@@ -706,15 +785,46 @@ class GeminiLiveEngine:
             self._running = False
             self.connected = False
             self._active_session = None
+            self.conversation_state = "idle"
+            self._purge_output_buffer()
+            self._purge_mic_buffer()
             for task in (mic_task, out_task):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(mic_task, out_task, return_exceptions=True)
 
-    def stop(self) -> None:
-        """Signal live session termination."""
-        self._running = False
+    def _purge_mic_buffer(self) -> None:
+        """Drain queued microphone frames during shutdown or reset."""
+        while not self._mic_queue.empty():
+            try:
+                self._mic_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+
+    def handle_barge_in(self, reason: str = "user_speech") -> None:
+        """Handle user interruption while assistant is speaking.
+
+        Cancels queued playback, resets speaking/echo state, and recovers
+        conversation state back to active listening.
+        """
         self._purge_output_buffer()
+        with self._speaking_lock:
+            self._is_speaking = False
+            self._tail_until = 0.0
+        self.conversation_state = "listening"
+        self._notify({
+            "type": "voice_status",
+            "status": "interrupted",
+            "reason": reason,
+            "state": self.conversation_state,
+        })
+
+    def stop(self) -> None:
+        """Signal live session termination and release audio queues."""
+        self._running = False
+        self.conversation_state = "idle"
+        self._purge_output_buffer()
+        self._purge_mic_buffer()
 
 
 def main() -> None:

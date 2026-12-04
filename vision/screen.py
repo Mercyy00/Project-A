@@ -150,12 +150,13 @@ def take_screenshot(
         RuntimeError: If screen capture or image processing fails.
     """
     global _LAST_SCREENSHOT_PATH, _LAST_SCREENSHOT_TIME
+    from vision.privacy import vision_privacy_guard
 
-    if os.getenv("VISION_PAUSED", "0") == "1":
-        raise PermissionError(
-            "Screen capture is currently paused by user privacy mode (VISION_PAUSED=1)."
-        )
+    allowed, reason = vision_privacy_guard.can_capture()
+    if not allowed:
+        raise PermissionError(reason or "Screen capture is currently paused by user privacy mode.")
 
+    vision_privacy_guard.emit_indicator(True, "screen")
     _ensure_desktop_access()
 
     # Day 7: Active window cropping with fallback to full display

@@ -1,17 +1,17 @@
 @echo off
 :: ============================================================================
-::  PROJECT V.A.J.R.A. - PRIMARY ELECTRON DESKTOP LAUNCHER
+::  PROJECT JARVIS // VAJRA DESKTOP LAUNCHER
 :: ============================================================================
 chcp 65001 >nul
 setlocal
-title VAJRA Desktop AI
+title VAJRA Desktop AI (Project JARVIS)
 cd /d "%~dp0"
 color 0b
 
 cls
 echo.
 echo ========================================================================
-echo       PROJECT V.A.J.R.A. - AUTONOMOUS AI DESKTOP ASSISTANT
+echo       VAJRA - AUTONOMOUS AI DESKTOP ASSISTANT (Project JARVIS)
 echo              Indra's Thunderbolt  //  Obsidian ^& Gold Core
 echo ========================================================================
 echo.

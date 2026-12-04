@@ -1,173 +1,119 @@
-# Jarvis AI Assistant - System Architecture & Interface Contract
+# Project JARVIS (VAJRA) — System Architecture & Interface Contract
 
-This document defines the single source of truth for all modules, communication protocols, and code contracts. 
-**Every developer and their Antigravity agent must adhere strictly to this specification.**
+This document is the architectural reference for **Project JARVIS** and its desktop assistant product **VAJRA**. It documents both the **current implemented architecture** and the **intended future architecture** separately.
 
 ---
 
-## 1. High-Level Architecture Overview
+## 1. Current Implemented Architecture
 
-```
-                        +----------------------------+
-                        |        User Interface      |
-                        | (React / Next.js HUD / Web)|  <-- Rohit
-                        +--------------+-------------+
+### 1.1 High-Level Runtime Topology
+
+```text
++-----------------------------------------------------------------------------+
+|                              Presentation Layer                             |
+|  - Web HUD: ui/index.html (Single-page HTML/CSS/JS served by FastAPI)       |
+|  - Desktop Shell: desktop/ (Electron wrapper around Web HUD)                |
+|  - Native HUD (Optional): ui/pyqt_hud.py (PyQt6 desktop overlay)            |
+|  - Other Frontends: voice/ (STT/TTS/Live), messaging/ (Telegram), main_cli  |
++--------------------------------------+--------------------------------------+
                                        |
-                            WebSocket / REST (FastAPI)
+                        HTTP REST & WebSocket (/ws/jarvis)
                                        |
-+---------------------+ <--------------+-------------> +---------------------+
-|    Voice Engine     |                                |    Memory Engine    |
-| (Wake Word, STT,TTS)|                                | (SQLite + Vector DB)|
-|       Aryan         |                                |       Rohit         |
-+----------+----------+                                +----------+----------+
-           |                                                      ^
-    Transcribed Text                                              |
-           |                                              Read/Write Context
-           v                                                      |
-+-----------------------------------------------------------------+----------+
-|                               Core Brain                                   |
-|               (LLM Orchestrator, Prompt, Tool-Calling Loop)                |
-|                                  Jay                                       |
-+-------------------------------------+--------------------------------------+
-                                      |
-                            Executes via Tool Registry
-                                      |
-                                      v
-                        +----------------------------+
-                        |   System & Automation Tools|
-                        | (Subprocess, Apps, Files)  |  <-- Abhijit
-                        +----------------------------+
++--------------------------------------v--------------------------------------+
+|                         FastAPI Backend (ui/)                               |
+|  - ui/server.py (App assembly, lifespan, static mounts, WebSocket gateway)  |
+|  - ui/routers/  (health, notes, memory, tools, voice, chat, config, system) |
+|  - ui/services/ (response_formatter, intent_router, app_launcher, system)   |
++--------------------------------------+--------------------------------------+
+                                       |
++--------------------------------------v--------------------------------------+
+|                      Core Brain & Layered Services (core/)                  |
+|  - Application Layer: core/orchestrator.py (ReAct loop & turn lifecycle)    |
+|  - Domain Services:   core/context_manager.py, core/confirmation_manager.py |
+|                       core/tool_executor.py                                 |
+|  - Infrastructure:    core/llm_client.py (Gemini SDK adapter),              |
+|                       core/interfaces.py (Abstract ports/contracts)         |
+|  - Facade:            core/brain.py (JarvisBrain backward-compatible API)   |
++-------------------+-----------------------------------+---------------------+
+                    |                                   |
+                    v                                   v
++-----------------------------------+   +-------------------------------------+
+|   Tool Registry & Plugins (tools/)|   |     Memory & Audio Infrastructure   |
+|  - tools/registry.py              |   |  - memory/ (SQLite WAL + semantic)  |
+|    (Validated plugin discovery +  |   |  - core/audio_devices.py            |
+|     explicit core tool registry)  |   |    (Authoritative audio device      |
+|  - tools/, vision/, creator/,     |   |     discovery; voice/ re-exports)   |
+|    messaging/, memory/            |   |                                     |
++-----------------------------------+   +-------------------------------------+
 ```
 
+### 1.2 Clean Layer Separation (`core/interfaces.py`)
+
+To avoid coupling domain/application logic to concrete infrastructure (such as specific LLM SDKs or tool names):
+
+1. **Application Layer (`core/orchestrator.py`)**: Coordinates conversation turns, streaming, and tool-calling loops using abstract ports (`LLMClientPort`, `ToolExecutorPort`, `ContextManagerPort`, `ConfirmationPolicyPort`).
+2. **Domain Services**:
+   - `core/context_manager.py`: Bounded conversation history, compaction, and memory hydration.
+   - `core/confirmation_manager.py`: Policy-driven confirmation token generation/validation using tool metadata/policies rather than hardcoded brain conditionals.
+   - `core/tool_executor.py`: Selective tool binding, argument validation, and structured `ToolResult` dispatch.
+3. **Infrastructure Adapters**:
+   - `core/llm_client.py`: Concrete Google Gemini (`google-genai`) client adapter implementing `LLMClientPort`.
+   - `core/audio_devices.py`: Authoritative OS audio device probing/caching (re-exported by `voice/audio_devices.py`).
+4. **Compatibility Facade (`core/brain.py`)**: Exposes `JarvisBrain` and `get_brain()` so existing entrypoints (`main.py`, `ui/`, `tests/`) continue to work seamlessly.
+
 ---
 
-## 2. Module Ownership & Folder Boundaries
+## 2. Module Maintainers & Collaborative Workflow
 
-| Folder | Owner | Scope & Responsibility | Strict Rule |
-| :--- | :--- | :--- | :--- |
-| `core/` | **Jay** | LLM integration, prompt templates, agentic tool execution loop, coordinator | Only Jay modifies `core/` |
-| `voice/` | **Aryan** | Microphone capture, Wake-word, Speech-to-Text (STT), Text-to-Speech (TTS) | Only Aryan modifies `voice/` |
-| `tools/` | **Abhijit** | OS automation, file operations, app launching, system telemetry, safety guards | Only Abhijit modifies `tools/` |
-| `memory/` | **Rohit** | SQLite persistence (notes, tasks, history) & Vector DB (RAG) | Only Rohit modifies `memory/` |
-| `ui/` | **Rohit** | React/Next.js dashboard, HUD components, WebSocket client | Only Rohit modifies `ui/` |
-| `tests/` | **All** | Unit tests for each respective module | Everyone writes tests for their tools/code |
+See [`AGENTS.md`](AGENTS.md) for the maintainer table and PR review workflow.
+
+| Folder | Maintainer | Scope & Responsibility |
+| :--- | :--- | :--- |
+| `core/` | **Jay** | Orchestrator, domain services, LLM adapter, interfaces, `JarvisBrain` facade |
+| `voice/` | **Aryan** | Microphone capture, wake-word, STT, TTS, Gemini Live audio |
+| `tools/` | **Abhijit** | `BaseTool` contract, plugin discovery (`tools/registry.py`), automation & safety guards |
+| `memory/` | **Rohit** | SQLite persistence (notes, tasks, history) & semantic memory |
+| `ui/` & `desktop/` | **Rohit** | FastAPI routers/services, `ui/index.html` Web HUD, PyQt6 HUD, Electron shell |
+| `tests/` & `.github/` | **All** | Automated test suite and CI workflows |
 
 ---
 
-## 3. The Tool Interface Contract (CRITICAL)
+## 3. The Tool Interface Contract (`tools/base.py`)
 
-All tools implemented by **Abhijit** (and called by **Jay's Brain**) MUST follow this unified standard.
-
-### 3.1 The Standard Tool Base Specification
-Each tool is either:
-1. A Python function decorated with `@jarvis_tool`, OR
-2. A class inheriting from `BaseTool`.
-
-We use Python typing and docstrings so LLMs can dynamically inspect parameters.
+All tools MUST inherit from `BaseTool` (or expose a valid `BaseTool` instance in a module's `TOOLS` list) and return `ToolResult`:
 
 ```python
-# tools/base.py
-from typing import Any, Callable, Dict, Optional
-from pydantic import BaseModel
-import inspect
-
 class ToolResult(BaseModel):
     success: bool
-    data: Any
+    data: Any = None
     message: str
 
     def to_llm_string(self) -> str:
-        """Format the result as a clear string for the LLM context."""
         status = "SUCCESS" if self.success else "FAILED"
-        return f"[{status}] {self.message}\nData: {self.data}"
-
-class BaseTool:
-    """Base class for all Jarvis tools."""
-    name: str
-    description: str
-
-    def run(self, **kwargs) -> ToolResult:
-        raise NotImplementedError("Each tool must implement run()")
-
-    def get_schema(self) -> Dict[str, Any]:
-        """Returns JSON schema for OpenAI/Gemini function calling."""
-        raise NotImplementedError()
+        data_str = f"\nData: {self.data}" if self.data is not None else ""
+        return f"[{status}] {self.message}{data_str}"
 ```
 
-### 3.2 Canonical Tool Example (Copy This Exactly)
-
-```python
-# tools/system_tools.py
-import psutil
-from tools.base import BaseTool, ToolResult
-
-class GetSystemStatsTool(BaseTool):
-    name = "get_system_stats"
-    description = (
-        "Retrieves current laptop telemetry including CPU usage percentage, "
-        "RAM usage, and battery status. Takes no arguments."
-    )
-
-    def run(self) -> ToolResult:
-        try:
-            cpu_percent = psutil.cpu_percent(interval=0.5)
-            ram = psutil.virtual_memory()
-            battery = psutil.sensors_battery()
-
-            battery_info = (
-                f"{battery.percent}% ({'Plugged in' if battery.power_plugged else 'On Battery'})"
-                if battery else "No battery detected (Desktop/Plugged)"
-            )
-
-            stats = {
-                "cpu_usage_percent": cpu_percent,
-                "ram_usage_percent": ram.percent,
-                "ram_used_gb": round(ram.used / (1024 ** 3), 2),
-                "ram_total_gb": round(ram.total / (1024 ** 3), 2),
-                "battery": battery_info
-            }
-            return ToolResult(
-                success=True,
-                data=stats,
-                message="System statistics retrieved successfully."
-            )
-        except Exception as e:
-            return ToolResult(
-                success=False,
-                data=None,
-                message=f"Failed to fetch system stats: {str(e)}"
-            )
-```
+### Tool Discovery (`tools/registry.py`)
+`tools/registry.py` combines:
+1. **Validated Plugin Discovery**: Automatically scans configured packages (`tools/`, `vision/`, `creator/`, `messaging/`, `memory/`) for modules exposing `TOOLS` (or `CAMERA_TOOLS`), validating each entry against `BaseTool` (non-empty `name`, `description`, callable `run`, valid `get_schema()`).
+2. **Explicit Core Registration**: Core system, window, file, and control tools are registered deterministically with alias resolution and thread-safe execution hooks.
 
 ---
 
-## 4. Communication Contracts Between Modules
+## 4. Communication Contracts
 
-### 4.1 Voice -> Brain (Aryan to Jay)
-- Voice emits clean, normalized text string: `user_text: str`.
-- Brain receives text, yields or returns: `assistant_text: str`.
-- Aryan calls: `brain.process_input(text: str) -> str` (or asynchronous generator `AsyncGenerator[str, None]` for streaming).
+- **Voice -> Brain**: `brain.process_input(text: str) -> str` or `brain.chat_stream(user_input: str)`
+- **Brain -> Tools**: `tools.registry.get_registered_tools()` and `tools.registry.execute(name, args) -> ToolResult`
+- **Brain -> Memory**: `memory.get_relevant_context(query, limit=5)` and `memory.save_interaction(role, content)`
+- **Backend -> Web HUD**: WebSocket at `ws://127.0.0.1:8000/ws/jarvis` plus REST routers under `/api/*` and `/health`.
 
-### 4.2 Brain -> Tools (Jay to Abhijit)
-- Jay loads tools via `tools.registry.get_registered_tools()`.
-- Jay passes the schema to LLM (Gemini / OpenAI function declaration).
-- When LLM emits `tool_call(name="open_app", args={"app_name": "notepad"})`, Jay calls `registry.execute(name, args)`.
-- The returned `ToolResult.to_llm_string()` is appended to LLM conversation messages.
+---
 
-### 4.3 Brain -> Memory (Jay to Rohit)
-- Before querying LLM, Jay calls: `memory.get_relevant_context(query: str, limit=5) -> List[str]`.
-- After conversation turn, Jay calls: `memory.save_interaction(role="user", content=...)` and `memory.save_interaction(role="assistant", content=...)`.
+## 5. Intended Future Architecture (Target State)
 
-### 4.4 Backend Server -> UI (Jay/Rohit to Frontend)
-- Communication via WebSocket (`ws://127.0.0.1:8000/ws/jarvis`).
-- Event payload format:
-```json
-{
-  "type": "agent_state", // "listening" | "thinking" | "executing_tool" | "speaking" | "idle"
-  "payload": {
-    "tool_name": "get_system_stats",
-    "text_chunk": "Your CPU usage is currently 14%...",
-    "error": null
-  }
-}
-```
+The following evolutions are planned for future milestones (see [`docs/VERSIONING.md`](docs/VERSIONING.md)) and are **not** yet implemented:
+
+1. **Modular React / Next.js HUD**: Migrate `ui/index.html` into a componentized TypeScript React/Next.js frontend with typed WebSocket/REST client generation, while keeping FastAPI as the backend API.
+2. **Out-of-Process Plugin Sandboxing**: Run third-party or untrusted `TOOLS` plugins in isolated worker processes with capability permissions.
+3. **Distributed Event Bus**: Replace in-process listener callbacks (missions, watchdog, protocol events) with an async pub/sub event bus for multi-client state synchronization.

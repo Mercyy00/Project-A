@@ -6,6 +6,8 @@ Author: Abhijit (System & Automation Engineer)
 import ast
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -291,10 +293,44 @@ class RunCommandTool(BaseTool):
                     message=f"Execution directory does not exist: '{effective_cwd}'."
                 )
 
-            # Execute command non-interactively
+            # Reject shell metacharacters and parse into an argument array (no shell=True)
+            if re.search(r"(?:&&|\|\||[;|`<>]|\$\()", clean_command):
+                return ToolResult(
+                    success=False,
+                    data=None,
+                    message="Command rejected: shell chaining/redirection operators are not permitted.",
+                    error_code="SHELL_INJECTION_BLOCKED",
+                )
+
+            try:
+                argv = shlex.split(clean_command, posix=(os.name != "nt"))
+            except ValueError as parse_err:
+                return ToolResult(
+                    success=False,
+                    data=None,
+                    message=f"Invalid command syntax: {parse_err}",
+                    error_code="INVALID_COMMAND",
+                )
+
+            if not argv:
+                return ToolResult(success=False, data=None, message="Command cannot be empty.")
+
+            allowed_bins = {
+                "python", "python.exe", "python3", "pytest", "pip", "git",
+                "echo", "whoami", "where", "node", "npm", "npx", "ruff", "mypy",
+            }
+            exe_name = Path(argv[0]).name.lower()
+            if exe_name not in allowed_bins:
+                return ToolResult(
+                    success=False,
+                    data=None,
+                    message=f"Command executable '{exe_name}' is not in the allowed command list.",
+                    error_code="COMMAND_NOT_ALLOWLISTED",
+                )
+
             proc = subprocess.run(
-                clean_command,
-                shell=True,
+                argv,
+                shell=False,
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 text=True,
@@ -661,8 +697,39 @@ class RunPythonTool(BaseTool):
                     message="Either 'code' or 'file_path' must be provided."
                 )
 
-            python_exe = sys.executable
-            cmd = [python_exe, effective_file] + [str(a) for a in extra_args]
+            docker_exe = shutil.which("docker")
+            use_docker = bool(docker_exe and os.getenv("VAJRA_DOCKER_SANDBOX") == "1")
+            if use_docker:
+                sandbox_mode = "docker_isolated"
+                cmd = [
+                    docker_exe,
+                    "run",
+                    "--rm",
+                    "--network=none",
+                    "--read-only",
+                    "--memory=128m",
+                    "--cpus=0.5",
+                    "--pids-limit=64",
+                    "-v",
+                    f"{effective_cwd}:/workspace:rw",
+                    "-w",
+                    "/workspace",
+                    "python:3.12-slim",
+                    "python",
+                    "-I",
+                    effective_filename,
+                ] + [str(a) for a in extra_args]
+                proc_env = None
+            else:
+                sandbox_mode = "isolated_python_process"
+                python_exe = sys.executable
+                cmd = [python_exe, "-I", effective_file] + [str(a) for a in extra_args]
+                proc_env = {
+                    "PATH": os.environ.get("PATH", ""),
+                    "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+                    "PYTHONNOUSERSITE": "1",
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                }
 
             proc = subprocess.run(
                 cmd,
@@ -670,6 +737,7 @@ class RunPythonTool(BaseTool):
                 stdin=subprocess.DEVNULL,
                 text=True,
                 cwd=effective_cwd,
+                env=proc_env,
                 timeout=timeout,
                 encoding="utf-8",
                 errors="replace"
@@ -689,7 +757,8 @@ class RunPythonTool(BaseTool):
                 "stdout": stdout,
                 "stderr": stderr,
                 "cwd": effective_cwd,
-                "filename": effective_filename
+                "filename": effective_filename,
+                "sandbox_mode": sandbox_mode,
             }
 
             if proc.returncode == 0:

@@ -1195,8 +1195,7 @@ class OpenSettingsPageTool(BaseTool):
                 try:
                     os.startfile(uri)
                 except Exception:
-                    cmd_str = subprocess.list2cmdline(["cmd.exe", "/c", "start", "", uri])
-                    subprocess.Popen(cmd_str, shell=True)
+                    subprocess.Popen(["cmd.exe", "/c", "start", "", uri])
             else:
                 subprocess.Popen(["xdg-open", uri])
 

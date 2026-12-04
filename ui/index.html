@@ -1626,6 +1626,241 @@
       }
       .right-sidebar { display: none; }
     }
+
+    /* VAJRA Presentation Protocol Stage Overlay */
+    .protocol-stage-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      background:
+        radial-gradient(900px 520px at 18% 12%, rgba(230, 194, 128, 0.14), transparent 62%),
+        radial-gradient(840px 540px at 84% 86%, rgba(75, 163, 255, 0.08), transparent 65%),
+        rgba(5, 5, 8, 0.96);
+      backdrop-filter: blur(28px);
+      display: none;
+      flex-direction: column;
+      padding: 16px 22px;
+      gap: 14px;
+    }
+
+    .protocol-stage-overlay.open {
+      display: flex;
+    }
+
+    .protocol-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      border-radius: 16px;
+      background: rgba(16, 15, 22, 0.85);
+      border: 1px solid var(--glass-border-strong);
+      flex-wrap: wrap;
+    }
+
+    .protocol-badge-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .protocol-live-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--gold-bright);
+      box-shadow: 0 0 12px var(--gold);
+      animation: pulseGlow 1.5s infinite ease-in-out;
+    }
+
+    .protocol-title-tag {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      color: var(--gold-bright);
+      font-weight: 600;
+    }
+
+    .protocol-chapter-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .protocol-pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--glass-border);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .protocol-pill:hover {
+      border-color: var(--gold);
+      color: var(--text-primary);
+    }
+
+    .protocol-pill.active {
+      background: rgba(230, 194, 128, 0.18);
+      border-color: var(--gold-bright);
+      color: var(--gold-bright);
+      box-shadow: 0 0 14px rgba(230, 194, 128, 0.22);
+    }
+
+    .protocol-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .protocol-body-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 16px;
+    }
+
+    .protocol-companion-rail {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 16px;
+      border-radius: 18px;
+      background: rgba(14, 14, 20, 0.86);
+      border: 1px solid var(--glass-border);
+      overflow-y: auto;
+    }
+
+    .protocol-orb-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(230, 194, 128, 0.14);
+    }
+
+    .protocol-mini-orb {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: radial-gradient(circle at 35% 35%, var(--gold-bright), var(--gold-dim) 55%, #09090d 90%);
+      border: 2px solid var(--gold);
+      box-shadow: 0 0 22px rgba(230, 194, 128, 0.35);
+      transition: transform 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .protocol-mini-orb.speaking {
+      animation: protocolOrbSpeak 1.1s infinite ease-in-out;
+    }
+
+    @keyframes protocolOrbSpeak {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 20px rgba(230, 194, 128, 0.45); }
+      50% { transform: scale(1.08); box-shadow: 0 0 34px rgba(247, 223, 173, 0.8); }
+    }
+
+    .protocol-caption-box {
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: rgba(230, 194, 128, 0.08);
+      border: 1px solid rgba(230, 194, 128, 0.28);
+      color: var(--text-primary);
+      font-size: 13px;
+      line-height: 1.55;
+    }
+
+    .protocol-caption-label {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--gold-bright);
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+      display: block;
+    }
+
+    .protocol-metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .protocol-metric-card {
+      padding: 8px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--glass-border);
+      text-align: center;
+    }
+
+    .protocol-metric-val {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--gold-bright);
+    }
+
+    .protocol-metric-lbl {
+      font-size: 10px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .protocol-highlights {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .protocol-highlight-item {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.025);
+      border-left: 2px solid var(--gold);
+    }
+
+    .protocol-pdf-viewport {
+      display: flex;
+      flex-direction: column;
+      border-radius: 18px;
+      background: rgba(12, 12, 18, 0.9);
+      border: 1px solid var(--glass-border-strong);
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    .protocol-pdf-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      background: rgba(20, 19, 28, 0.9);
+      border-bottom: 1px solid var(--glass-border);
+      gap: 10px;
+    }
+
+    .protocol-pdf-frame {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: #14141b;
+    }
+
+    @media (max-width: 960px) {
+      .protocol-body-grid {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
+      }
+    }
   </style>
 </head>
 <body>
@@ -1659,6 +1894,7 @@
       </div>
 
       <div class="header-right">
+        <button class="header-chip-btn" id="protocolModeBtn" title="Activate VAJRA Presentation Protocol (Class & Screen Share Mode)">Protocol</button>
         <button class="header-chip-btn" id="briefingBtn" title="Startup Readiness Briefing">Briefing</button>
         <button class="header-chip-btn" id="chimeToggleBtn" title="Toggle HUD Sound Chimes">Chimes: On</button>
         <button class="header-chip-btn" id="apiKeyStatusPill" title="Gemini API Key Configuration">Key: Checking...</button>
@@ -1965,7 +2201,7 @@
                 <div class="item-card"><h4>Core & Missions</h4><p>Async orchestrator + non-blocking MissionRunner with live HUD updates.</p></div>
                 <div class="item-card"><h4>Vision & Camera</h4><p>Screen capture, OCR, and live WebRTC webcam inspection via Gemini Vision.</p></div>
                 <div class="item-card"><h4>Sentinel & Organizer</h4><p>Hardware watchdog, proactive briefings, clipboard context scanner, and folder sorter.</p></div>
-                <div class="item-card"><h4>Stark Protocols</h4><p>Dedicated interactive multi-PDF presentation showcase module (reserved next phase).</p></div>
+                <div class="item-card" id="aboutProtocolCard" style="cursor:pointer;"><h4>VAJRA Protocol (Stark Mode)</h4><p>Classroom presentation showcase displaying synced PDF dossiers with live voice narration. Click to launch.</p></div>
               </div>
             </div>
           </div>
@@ -2158,10 +2394,67 @@
       </div>
       <input class="pill-input" id="cameraPromptInput" value="Identify what is shown, read any visible text cleanly, and explain how you can help." placeholder="What should JARVIS inspect?">
       <div id="cameraResultBox" style="font-size:12.5px;color:var(--text-secondary);max-height:110px;overflow-y:auto;">Point your camera at notes, hardware, diagrams, or code and click Capture & Analyze.</div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
         <button class="ghost-btn" id="sendCameraToChatBtn" type="button" style="display:none;">Send to Chat</button>
+        <button class="ghost-btn" id="liveVisionToggleBtn" type="button">Live Vision: OFF</button>
         <button class="gold-btn" id="captureAnalyzeBtn" type="button">Capture & Analyze</button>
       </div>
+    </div>
+  </div>
+
+  <!-- VAJRA PRESENTATION PROTOCOL STAGE OVERLAY -->
+  <div class="protocol-stage-overlay" id="protocolStageOverlay" aria-hidden="true">
+    <div class="protocol-topbar">
+      <div class="protocol-badge-group">
+        <span class="protocol-live-dot"></span>
+        <span class="protocol-title-tag" id="protocolStageBadge">VAJRA PROTOCOL // ACTIVE</span>
+        <span class="protocol-pill" id="protocolAudiencePill">Audience: Class</span>
+      </div>
+
+      <div class="protocol-chapter-strip" id="protocolChapterStrip"></div>
+
+      <div class="protocol-controls">
+        <button class="ghost-btn" id="protocolPrevBtn" type="button">Previous</button>
+        <button class="gold-btn" id="protocolPauseBtn" type="button">Pause Audio</button>
+        <button class="ghost-btn" id="protocolNextBtn" type="button">Next</button>
+        <button class="ghost-btn" id="protocolOpenExternalBtn" type="button">Open External PDF</button>
+        <button class="ghost-btn" id="protocolExitBtn" type="button" style="border-color:rgba(239,68,68,0.45);color:#fca5a5;">Exit Protocol</button>
+      </div>
+    </div>
+
+    <div class="protocol-body-grid">
+      <aside class="protocol-companion-rail">
+        <div class="protocol-orb-wrap">
+          <div class="protocol-mini-orb" id="protocolMiniOrb"></div>
+          <div>
+            <div style="font-weight:600;color:var(--gold-bright);font-size:14px;" id="protocolDocTitle">VAJRA Origin Dossier</div>
+            <div style="font-size:11.5px;color:var(--text-secondary);" id="protocolDocSubtitle">Architectural Showcase</div>
+          </div>
+        </div>
+
+        <div class="protocol-caption-box">
+          <span class="protocol-caption-label" id="protocolSpeakerStatus">INITIALIZING NARRATION</span>
+          <div id="protocolCaptionText">Preparing architectural dossiers and audience greeting...</div>
+        </div>
+
+        <div class="protocol-metrics-grid" id="protocolMetricsGrid"></div>
+
+        <div>
+          <div class="protocol-caption-label" style="margin-bottom:8px;">KEY ARCHITECTURAL HIGHLIGHTS</div>
+          <div class="protocol-highlights" id="protocolHighlightsList"></div>
+        </div>
+      </aside>
+
+      <section class="protocol-pdf-viewport">
+        <div class="protocol-pdf-header">
+          <div>
+            <strong style="color:var(--gold-bright);font-size:13px;" id="protocolPdfBannerTitle">Dossier PDF Viewport</strong>
+            <span style="font-size:11.5px;color:var(--text-secondary);margin-left:10px;" id="protocolPdfFileLabel"></span>
+          </div>
+          <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-muted);">LIVE PDF + VOICE SYNC</span>
+        </div>
+        <iframe class="protocol-pdf-frame" id="protocolPdfFrame" title="VAJRA Protocol Architectural PDF"></iframe>
+      </section>
     </div>
   </div>
 
@@ -2171,6 +2464,46 @@
       if (navigator.userAgent.includes('Windows') || (window.navigator.platform || '').includes('Win')) {
         document.body.classList.add('platform-win32');
       }
+
+      // Bootstrap local session token and inject X-VAJRA-Token on same-origin API calls
+      const _metaTokEl = document.querySelector('meta[name="vajra-session-token"]');
+      let _vajraSessionToken = _metaTokEl ? (_metaTokEl.getAttribute('content') || '') : '';
+      let _vajraTokenPromise = null;
+      const _rawFetch = window.fetch.bind(window);
+
+      async function ensureVajraSessionToken(forceRefresh = false) {
+        if (_vajraSessionToken && !forceRefresh) return _vajraSessionToken;
+        if (forceRefresh) _vajraSessionToken = '';
+        if (!_vajraTokenPromise) {
+          _vajraTokenPromise = _rawFetch('/api/auth/session')
+            .then((r) => (r.ok ? r.json() : {}))
+            .then((d) => {
+              _vajraSessionToken = (d && d.token) ? String(d.token) : '';
+              return _vajraSessionToken;
+            })
+            .catch(() => '')
+            .finally(() => { _vajraTokenPromise = null; });
+        }
+        return _vajraTokenPromise;
+      }
+
+      window.fetch = async function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        const needsAuth = url && (
+          url.startsWith('/api/') || url.startsWith('/workspace/') || url.startsWith('/temp_vision/')
+        ) && !url.startsWith('/api/auth/session');
+        if (needsAuth) {
+          const tok = await ensureVajraSessionToken();
+          if (tok) {
+            const opts = Object.assign({}, init || {});
+            const headers = new Headers(opts.headers || (typeof input !== 'string' && input.headers ? input.headers : undefined));
+            if (!headers.has('X-VAJRA-Token')) headers.set('X-VAJRA-Token', tok);
+            opts.headers = headers;
+            return _rawFetch(input, opts);
+          }
+        }
+        return _rawFetch(input, init);
+      };
 
       const state = {
         ws: null,
@@ -2743,6 +3076,18 @@
           return;
         }
 
+        if (data.type === 'ui_action') {
+          if (data.action === 'open_live_vision') {
+            openCameraModal(true);
+          } else if (data.action === 'stop_live_vision') {
+            closeCameraModal();
+          } else if (data.action === 'open_missions') {
+            switchView('automations');
+            loadMissions();
+          }
+          return;
+        }
+
         if (data.type === 'briefing' && data.data) {
           showBriefingToast(data.data.greeting || 'JARVIS Briefing', data.data.highlights || []);
           return;
@@ -2825,6 +3170,21 @@
           return;
         }
 
+        if (data.type === 'protocol_activate' && data.state) {
+          activateProtocolStage(data.state, true);
+          return;
+        }
+
+        if (data.type === 'protocol_update' && data.state) {
+          updateProtocolStage(data.state, true);
+          return;
+        }
+
+        if (data.type === 'protocol_exit') {
+          closeProtocolStage(false);
+          return;
+        }
+
         if (data.type === 'error') {
           setHudState('error');
           appendMessage('assistant', `Error: ${data.text || 'Unknown error occurred.'}`);
@@ -2833,9 +3193,11 @@
         }
       }
 
-      function initWebSocket() {
+      async function initWebSocket() {
+        const tok = await ensureVajraSessionToken();
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${proto}//${location.host}/ws`);
+        const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
+        const ws = new WebSocket(`${proto}//${location.host}/ws${qs}`);
         state.ws = ws;
 
         ws.onopen = () => {
@@ -2856,12 +3218,15 @@
           } catch (_) {}
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
           state.connected = false;
           document.getElementById('wsDot').classList.add('offline');
           document.getElementById('onlineStatusLabel').textContent = 'Reconnecting';
           document.getElementById('netDot').className = 'dot-amber';
           document.getElementById('netStateLabel').textContent = 'Offline';
+          if (ev && ev.code === 4401) {
+            ensureVajraSessionToken(true);
+          }
           setTimeout(initWebSocket, 3000);
         };
       }
@@ -3351,51 +3716,30 @@
       });
 
       // ---------------------------------------------------------------
-      // 14. WebRTC Physical Camera Vision Modal
+      // 14. WebRTC Physical Camera Vision & Live Vision Mode
       // ---------------------------------------------------------------
-      async function openCameraModal() {
-        document.getElementById('cameraModal').classList.add('open');
-        const video = document.getElementById('cameraVideo');
-        const resBox = document.getElementById('cameraResultBox');
-        try {
-          if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            state.cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-            video.srcObject = state.cameraStream;
-          } else {
-            resBox.textContent = 'Webcam API unavailable in this environment.';
-          }
-        } catch (err) {
-          resBox.textContent = 'Camera access denied or unavailable: ' + err.message;
-        }
-      }
+      let _liveVisionTimer = null;
+      let _liveVisionInFlight = false;
 
-      function closeCameraModal() {
-        document.getElementById('cameraModal').classList.remove('open');
-        if (state.cameraStream) {
-          state.cameraStream.getTracks().forEach((t) => t.stop());
-          state.cameraStream = null;
-        }
-      }
-
-      document.getElementById('cameraBtn').addEventListener('click', openCameraModal);
-      document.getElementById('qaCameraBtn').addEventListener('click', openCameraModal);
-      document.getElementById('closeCameraBtn').addEventListener('click', closeCameraModal);
-
-      document.getElementById('captureAnalyzeBtn').addEventListener('click', async () => {
+      async function analyzeCameraFrame(spoken = false) {
         const video = document.getElementById('cameraVideo');
         const canvas = document.getElementById('cameraSnapCanvas');
         const resBox = document.getElementById('cameraResultBox');
         const sendChatBtn = document.getElementById('sendCameraToChatBtn');
-        const prompt = document.getElementById('cameraPromptInput').value.trim();
+        const customPrompt = document.getElementById('cameraPromptInput').value.trim();
+        const defaultPrompt = 'Identify what is shown, read any visible text cleanly, and explain how you can help.';
+        const prompt = spoken && (!customPrompt || customPrompt === defaultPrompt)
+          ? 'Look live at what the user is holding in their hand or doing right now. Reply in 1-2 short, natural spoken sentences.'
+          : (customPrompt || defaultPrompt);
 
-        let image_b64 = null;
-        if (video.videoWidth > 0 && video.videoHeight > 0) {
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
-          canvas.getContext('2d').drawImage(video, 0, 0);
-          image_b64 = canvas.toDataURL('image/png');
-        }
-        resBox.textContent = 'Analyzing frame with Gemini Vision...';
+        if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        const image_b64 = canvas.toDataURL('image/png');
+
+        if (!spoken) resBox.textContent = 'Analyzing frame with Gemini Vision...';
+        _liveVisionInFlight = true;
         try {
           const res = await fetch('/api/camera/analyze', {
             method: 'POST',
@@ -3407,15 +3751,93 @@
             state.lastCameraAnalysis = d.analysis;
             resBox.textContent = d.analysis;
             sendChatBtn.style.display = 'inline-block';
-            addActivity('Camera Vision analyzed', 'vision');
-            playHudChime('complete');
-          } else {
+            addActivity(spoken ? 'Live Vision update' : 'Camera Vision analyzed', 'vision');
+            if (spoken) {
+              speakTextNeural(d.analysis);
+            } else {
+              playHudChime('complete');
+            }
+          } else if (!spoken) {
             resBox.textContent = d.error || 'Could not analyze camera image.';
           }
         } catch (err) {
-          resBox.textContent = 'Camera analysis request failed.';
+          if (!spoken) resBox.textContent = 'Camera analysis request failed.';
+        } finally {
+          _liveVisionInFlight = false;
         }
+      }
+
+      function stopLiveVisionLoop() {
+        state.liveVisionActive = false;
+        if (_liveVisionTimer) {
+          clearInterval(_liveVisionTimer);
+          _liveVisionTimer = null;
+        }
+        const btn = document.getElementById('liveVisionToggleBtn');
+        if (btn) btn.textContent = 'Live Vision: OFF';
+      }
+
+      function startLiveVisionLoop() {
+        stopLiveVisionLoop();
+        state.liveVisionActive = true;
+        const btn = document.getElementById('liveVisionToggleBtn');
+        if (btn) btn.textContent = 'Live Vision: ON';
+        const resBox = document.getElementById('cameraResultBox');
+        if (resBox) resBox.textContent = 'Live Vision active — VAJRA is watching and talking with you live...';
+        setTimeout(() => {
+          if (state.liveVisionActive && !_liveVisionInFlight) analyzeCameraFrame(true);
+        }, 900);
+        _liveVisionTimer = setInterval(() => {
+          if (state.liveVisionActive && !_liveVisionInFlight) {
+            analyzeCameraFrame(true);
+          }
+        }, 4500);
+      }
+
+      async function openCameraModal(autoLive = false) {
+        document.getElementById('cameraModal').classList.add('open');
+        const video = document.getElementById('cameraVideo');
+        const resBox = document.getElementById('cameraResultBox');
+        try {
+          if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+            if (!state.cameraStream) {
+              state.cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+              video.srcObject = state.cameraStream;
+              await new Promise((resolve) => {
+                if (video.videoWidth > 0) return resolve();
+                video.onloadedmetadata = () => resolve();
+                setTimeout(resolve, 1500);
+              });
+            }
+            if (autoLive === true) {
+              startLiveVisionLoop();
+            }
+          } else {
+            resBox.textContent = 'Webcam API unavailable in this environment.';
+          }
+        } catch (err) {
+          resBox.textContent = 'Camera access denied or unavailable: ' + err.message;
+        }
+      }
+
+      function closeCameraModal() {
+        stopLiveVisionLoop();
+        document.getElementById('cameraModal').classList.remove('open');
+        if (state.cameraStream) {
+          state.cameraStream.getTracks().forEach((t) => t.stop());
+          state.cameraStream = null;
+        }
+      }
+
+      document.getElementById('cameraBtn').addEventListener('click', () => openCameraModal(false));
+      document.getElementById('qaCameraBtn').addEventListener('click', () => openCameraModal(false));
+      document.getElementById('closeCameraBtn').addEventListener('click', closeCameraModal);
+      document.getElementById('liveVisionToggleBtn').addEventListener('click', () => {
+        if (state.liveVisionActive) stopLiveVisionLoop();
+        else startLiveVisionLoop();
       });
+
+      document.getElementById('captureAnalyzeBtn').addEventListener('click', () => analyzeCameraFrame(false));
 
       document.getElementById('sendCameraToChatBtn').addEventListener('click', () => {
         if (!state.lastCameraAnalysis) return;
@@ -3583,6 +4005,298 @@
           navigator.serviceWorker.register('/sw.js').catch(() => {});
         });
       }
+
+      // ---------------------------------------------------------------
+      // 15. VAJRA Presentation Protocol (Stark Showcase Mode)
+      // ---------------------------------------------------------------
+      const protocolState = {
+        active: false,
+        paused: false,
+        chapters: [],
+        currentIndex: 0,
+        audience: 'class',
+        greetingScript: '',
+        activeAudio: null,
+        advanceTimer: null,
+        runToken: 0,
+      };
+
+      const protocolOverlay = document.getElementById('protocolStageOverlay');
+      const protocolMiniOrb = document.getElementById('protocolMiniOrb');
+      const protocolPauseBtn = document.getElementById('protocolPauseBtn');
+      const protocolPdfFrame = document.getElementById('protocolPdfFrame');
+
+      function stopProtocolNarration() {
+        protocolState.runToken += 1;
+        if (protocolState.advanceTimer) {
+          clearTimeout(protocolState.advanceTimer);
+          protocolState.advanceTimer = null;
+        }
+        if (protocolState.activeAudio) {
+          try {
+            protocolState.activeAudio.onended = null;
+            protocolState.activeAudio.onerror = null;
+            protocolState.activeAudio.pause();
+          } catch (_) {}
+          protocolState.activeAudio = null;
+        }
+        try {
+          if (window.speechSynthesis) window.speechSynthesis.cancel();
+        } catch (_) {}
+        protocolMiniOrb.classList.remove('speaking');
+        if (protocolState.active) {
+          setHudState('idle');
+        }
+      }
+
+      function speakProtocolText(text, label, onDone) {
+        if (!protocolState.active || protocolState.paused) return;
+        const myToken = protocolState.runToken;
+        document.getElementById('protocolSpeakerStatus').textContent = label || 'VAJRA SPEAKING';
+        document.getElementById('protocolCaptionText').textContent = text;
+        protocolMiniOrb.classList.add('speaking');
+        setHudState('speaking', 'VAJRA Protocol Narrating');
+
+        const url = `/api/tts?text=${encodeURIComponent(String(text).slice(0, 720))}&lang=${encodeURIComponent(state.voiceLang || 'en')}`;
+        const audio = new Audio(url);
+        protocolState.activeAudio = audio;
+
+        const finish = () => {
+          if (myToken !== protocolState.runToken) return;
+          protocolMiniOrb.classList.remove('speaking');
+          protocolState.activeAudio = null;
+          if (!protocolState.paused && protocolState.active && typeof onDone === 'function') {
+            onDone();
+          }
+        };
+
+        audio.onended = finish;
+        audio.onerror = () => {
+          if (myToken !== protocolState.runToken) return;
+          // Browser Web Speech fallback if Edge Neural TTS endpoint is unavailable
+          try {
+            if (window.speechSynthesis) {
+              const utter = new SpeechSynthesisUtterance(text);
+              utter.rate = 1.02;
+              utter.onend = finish;
+              utter.onerror = finish;
+              window.speechSynthesis.speak(utter);
+              return;
+            }
+          } catch (_) {}
+          protocolState.advanceTimer = setTimeout(finish, 4200);
+        };
+
+        audio.play().catch(() => {
+          audio.onerror();
+        });
+      }
+
+      function renderProtocolChapter(idx) {
+        const chapters = protocolState.chapters || [];
+        if (!chapters.length) return null;
+        const safeIdx = Math.max(0, Math.min(idx, chapters.length - 1));
+        protocolState.currentIndex = safeIdx;
+        const ch = chapters[safeIdx];
+
+        document.getElementById('protocolStageBadge').textContent = ch.badge || `CHAPTER ${safeIdx + 1}`;
+        document.getElementById('protocolAudiencePill').textContent = `Audience: ${protocolState.audience || 'Class'}`;
+        document.getElementById('protocolDocTitle').textContent = ch.title || 'VAJRA Dossier';
+        document.getElementById('protocolDocSubtitle').textContent = ch.subtitle || '';
+        document.getElementById('protocolPdfBannerTitle').textContent = ch.title || 'Architectural PDF';
+        document.getElementById('protocolPdfFileLabel').textContent = ch.pdf_filename || '';
+
+        const strip = document.getElementById('protocolChapterStrip');
+        strip.innerHTML = '';
+        chapters.forEach((item, i) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'protocol-pill' + (i === safeIdx ? ' active' : '');
+          btn.textContent = `0${i + 1} ${item.id.replace('_', ' ')}`.toUpperCase();
+          btn.addEventListener('click', () => jumpToProtocolChapter(i, true));
+          strip.appendChild(btn);
+        });
+
+        const mGrid = document.getElementById('protocolMetricsGrid');
+        mGrid.innerHTML = '';
+        (ch.metrics || []).forEach((m) => {
+          const card = document.createElement('div');
+          card.className = 'protocol-metric-card';
+          card.innerHTML = `<div class="protocol-metric-val">${String(m.value || '').replace(/</g, '&lt;')}</div><div class="protocol-metric-lbl">${String(m.label || '').replace(/</g, '&lt;')}</div>`;
+          mGrid.appendChild(card);
+        });
+
+        const hList = document.getElementById('protocolHighlightsList');
+        hList.innerHTML = '';
+        (ch.highlights || []).forEach((line) => {
+          const el = document.createElement('div');
+          el.className = 'protocol-highlight-item';
+          el.textContent = line;
+          hList.appendChild(el);
+        });
+
+        if (ch.pdf_url) {
+          const nextSrc = `${ch.pdf_url}#toolbar=0&view=FitH`;
+          if (!protocolPdfFrame.getAttribute('src') || protocolPdfFrame.getAttribute('src') !== nextSrc) {
+            protocolPdfFrame.setAttribute('src', nextSrc);
+          }
+        }
+        return ch;
+      }
+
+      function narrateChapterSequence(idx) {
+        const ch = renderProtocolChapter(idx);
+        if (!ch || !protocolState.active || protocolState.paused) return;
+        speakProtocolText(
+          ch.narration || ch.subtitle || ch.title,
+          `NARRATING DOSSIER 0${idx + 1} OF ${protocolState.chapters.length}`,
+          () => {
+            if (!protocolState.active || protocolState.paused) return;
+            if (idx + 1 < protocolState.chapters.length) {
+              protocolState.advanceTimer = setTimeout(() => {
+                fetch('/api/protocol/action', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'jump', chapter_index: idx + 1 }),
+                }).catch(() => {});
+                narrateChapterSequence(idx + 1);
+              }, 850);
+            } else {
+              document.getElementById('protocolSpeakerStatus').textContent = 'SHOWCASE COMPLETE // STANDBY';
+              setHudState('idle');
+            }
+          }
+        );
+      }
+
+      function activateProtocolStage(serverState, speakGreeting) {
+        stopProtocolNarration();
+        protocolState.active = true;
+        protocolState.paused = false;
+        protocolState.chapters = serverState.chapters || [];
+        protocolState.currentIndex = serverState.current_index || 0;
+        protocolState.audience = serverState.audience || 'class';
+        protocolState.greetingScript = serverState.greeting_script || '';
+
+        protocolPauseBtn.textContent = 'Pause Audio';
+        protocolOverlay.classList.add('open');
+        protocolOverlay.setAttribute('aria-hidden', 'false');
+        addActivity('VAJRA Protocol Stage Activated', 'protocol');
+        playHudChime('complete');
+
+        renderProtocolChapter(protocolState.currentIndex);
+
+        if (speakGreeting && protocolState.greetingScript) {
+          const startDelay = state.voiceActive ? 1150 : 250;
+          protocolState.advanceTimer = setTimeout(() => {
+            speakProtocolText(protocolState.greetingScript, 'GREETING THE AUDIENCE', () => {
+              if (!protocolState.active || protocolState.paused) return;
+              protocolState.advanceTimer = setTimeout(() => {
+                narrateChapterSequence(protocolState.currentIndex);
+              }, 700);
+            });
+          }, startDelay);
+        } else {
+          narrateChapterSequence(protocolState.currentIndex);
+        }
+      }
+
+      function updateProtocolStage(serverState, narrate) {
+        if (!protocolState.active) {
+          activateProtocolStage(serverState, false);
+          return;
+        }
+        stopProtocolNarration();
+        protocolState.chapters = serverState.chapters || protocolState.chapters;
+        protocolState.currentIndex = serverState.current_index ?? protocolState.currentIndex;
+        if (narrate && !protocolState.paused) {
+          narrateChapterSequence(protocolState.currentIndex);
+        } else {
+          renderProtocolChapter(protocolState.currentIndex);
+        }
+      }
+
+      function jumpToProtocolChapter(idx, syncServer) {
+        stopProtocolNarration();
+        protocolState.paused = false;
+        protocolPauseBtn.textContent = 'Pause Audio';
+        if (syncServer) {
+          fetch('/api/protocol/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'jump', chapter_index: idx }),
+          }).catch(() => {});
+        }
+        narrateChapterSequence(idx);
+      }
+
+      function closeProtocolStage(notifyServer) {
+        stopProtocolNarration();
+        protocolState.active = false;
+        protocolOverlay.classList.remove('open');
+        protocolOverlay.setAttribute('aria-hidden', 'true');
+        setHudState(state.voiceActive ? 'listening' : 'idle');
+        if (notifyServer) {
+          fetch('/api/protocol/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'exit' }),
+          }).catch(() => {});
+        }
+      }
+
+      async function launchProtocolFromUI() {
+        addActivity('Building VAJRA Protocol PDFs...', 'protocol');
+        try {
+          const res = await fetch('/api/protocol/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audience: 'class' }),
+          });
+          const d = await res.json();
+          if (d && d.state && !protocolState.active) {
+            activateProtocolStage(d.state, true);
+          }
+        } catch (err) {
+          addActivity('Failed to launch VAJRA Protocol', 'err');
+        }
+      }
+
+      document.getElementById('protocolModeBtn').addEventListener('click', launchProtocolFromUI);
+      document.getElementById('aboutProtocolCard').addEventListener('click', launchProtocolFromUI);
+      document.getElementById('protocolExitBtn').addEventListener('click', () => closeProtocolStage(true));
+      document.getElementById('protocolPrevBtn').addEventListener('click', () => {
+        if (!protocolState.chapters.length) return;
+        const prevIdx = (protocolState.currentIndex - 1 + protocolState.chapters.length) % protocolState.chapters.length;
+        jumpToProtocolChapter(prevIdx, true);
+      });
+      document.getElementById('protocolNextBtn').addEventListener('click', () => {
+        if (!protocolState.chapters.length) return;
+        const nextIdx = (protocolState.currentIndex + 1) % protocolState.chapters.length;
+        jumpToProtocolChapter(nextIdx, true);
+      });
+      protocolPauseBtn.addEventListener('click', () => {
+        if (!protocolState.active) return;
+        if (!protocolState.paused) {
+          protocolState.paused = true;
+          stopProtocolNarration();
+          protocolPauseBtn.textContent = 'Resume Audio';
+          document.getElementById('protocolSpeakerStatus').textContent = 'NARRATION PAUSED';
+        } else {
+          protocolState.paused = false;
+          protocolPauseBtn.textContent = 'Pause Audio';
+          narrateChapterSequence(protocolState.currentIndex);
+        }
+      });
+      document.getElementById('protocolOpenExternalBtn').addEventListener('click', () => {
+        const ch = protocolState.chapters[protocolState.currentIndex];
+        if (ch && ch.pdf_path) openWorkspaceFile(ch.pdf_path);
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && protocolState.active) {
+          closeProtocolStage(true);
+        }
+      });
 
       // Initialize Everything
       initWebSocket();

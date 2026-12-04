@@ -1,7 +1,7 @@
 {
   "name": "vajra-desktop",
   "version": "1.0.0",
-  "description": "Project VAJRA - Autonomous Desktop AI Assistant",
+  "description": "VAJRA - Autonomous Desktop AI Assistant (Project JARVIS)",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -31,6 +31,26 @@
       "splash.html",
       "package.json",
       "icon.*"
+    ],
+    "extraResources": [
+      {
+        "from": "../",
+        "to": "backend",
+        "filter": [
+          "main.py",
+          "VERSION",
+          "requirements.txt",
+          "requirements.lock.txt",
+          "core/**",
+          "ui/**",
+          "tools/**",
+          "memory/**",
+          "voice/**",
+          "vision/**",
+          "creator/**",
+          "messaging/**"
+        ]
+      }
     ],
     "win": {
       "target": "nsis"

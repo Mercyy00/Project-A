@@ -5,7 +5,8 @@ Author: Abhijit (System & Automation Engineer)
 
 import os
 from pathlib import Path
-from typing import List, Optional
+import stat
+from typing import IO, Any, List, Optional
 
 
 # Forbidden system root prefixes on Windows (case-normalized)
@@ -159,3 +160,73 @@ def is_path_safe(path: str) -> bool:
 
     except Exception:
         return False
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Return True if path is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+        st = os.lstat(path)
+        attrs = getattr(st, "st_file_attributes", 0)
+        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400))
+    except OSError:
+        return False
+
+
+def safe_open_in_dir(
+    base_dir: str | Path,
+    relative_path: str,
+    flags: int = os.O_RDONLY,
+    mode: int = 0o600,
+) -> int:
+    """Open a file strictly inside `base_dir` using directory-handle/TOCTOU-safe checks.
+
+    Rejects symlinks, Windows NTFS junctions, and `..` traversals. Uses `dir_fd`
+    on POSIX and `O_NOFOLLOW` where supported.
+    """
+    base = Path(os.path.realpath(base_dir))
+    rel = Path(relative_path)
+    if rel.is_absolute() or ".." in rel.parts or "\x00" in relative_path:
+        raise PermissionError(f"Unsafe relative path: {relative_path!r}")
+
+    cur = base
+    for part in rel.parts[:-1]:
+        cur = cur / part
+        if _is_reparse_or_symlink(cur):
+            raise PermissionError(f"Symlink/junction component rejected: {cur}")
+
+    target = cur / (rel.parts[-1] if rel.parts else "")
+    if target.exists() and _is_reparse_or_symlink(target):
+        raise PermissionError(f"Symlink/junction target rejected: {target}")
+
+    resolved_target = Path(os.path.realpath(target))
+    try:
+        resolved_target.relative_to(base)
+    except ValueError as exc:
+        raise PermissionError(f"Path escapes sandbox base directory: {target}") from exc
+
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    if hasattr(os, "O_RDONLY") and os.name != "nt":
+        dir_fd = os.open(str(base), os.O_RDONLY)
+        try:
+            return os.open(str(rel), flags | no_follow, mode, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+
+    return os.open(str(resolved_target), flags | no_follow, mode)
+
+
+def safe_read_bytes(base_dir: str | Path, relative_path: str) -> bytes:
+    """Read file bytes safely from `base_dir` using `safe_open_in_dir`."""
+    fd = safe_open_in_dir(base_dir, relative_path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
+def safe_write_bytes(base_dir: str | Path, relative_path: str, data: bytes) -> None:
+    """Write file bytes safely inside `base_dir` using `safe_open_in_dir`."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = safe_open_in_dir(base_dir, relative_path, flags)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)

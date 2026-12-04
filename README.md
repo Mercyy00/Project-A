@@ -1,10 +1,12 @@
 <div align="center">
 
-# J.A.R.V.I.S.
+# VAJRA *(Project JARVIS)*
 
 ### An autonomous desktop AI assistant that listens, sees, remembers and acts.
 
-Talk to it, type to it, or message it from your phone. JARVIS opens apps, reads your screen,<br>
+> **Identity**: **Project JARVIS** is the overarching platform and codebase; **VAJRA** is the flagship desktop assistant product and persona.
+
+Talk to it, type to it, or message it from your phone. VAJRA opens apps, reads your screen,<br>
 writes documents, keeps notes and answers in English, Hindi and Marathi.
 
 <br>
@@ -26,7 +28,7 @@ writes documents, keeps notes and answers in English, Hindi and Marathi.
 
 ## Contents
 
-[Features](#features) · [Screenshots](#screenshots) · [How it is built](#how-it-is-built) · [Quick start](#quick-start) · [Running JARVIS](#running-jarvis) · [Demo Script](docs/DAY_7_DEMO_SCRIPT.md) · [Week 1 Plan](WEEK_1_EXECUTION_PLAN.md) · [Week 2 Plan](WEEK_2_EXECUTION_PLAN.md) · [Testing](#testing) · [Project structure](#project-structure) · [Team](#team)
+[Features](#features) · [Screenshots](#screenshots) · [How it is built](#how-it-is-built) · [Quick start](#quick-start) · [Running JARVIS](#running-jarvis) · [Architecture](ARCHITECTURE.md) · [Versioning](docs/VERSIONING.md) · [Packaging](docs/PACKAGING.md) · [Production Readiness](docs/PRODUCTION_READINESS.md) · [Testing](#testing) · [Project structure](#project-structure) · [Team](#team)
 
 <br>
 
@@ -110,7 +112,7 @@ A message from any front end goes to the core brain. The brain decides whether t
 | Documents | ReportLab, python-docx, python-pptx |
 | Messaging | `pyTelegramBotAPI` with an owner-only filter |
 
-Design contracts live in [`ARCHITECTURE.md`](ARCHITECTURE.md) and the module ownership rules in [`AGENTS.md`](AGENTS.md).
+Design contracts live in [`ARCHITECTURE.md`](ARCHITECTURE.md), collaboration guidelines in [`AGENTS.md`](AGENTS.md), and release/versioning policy in [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
 <br>
 
@@ -145,13 +147,13 @@ Never commit `.env`. It is already in `.gitignore`.
 
 <br>
 
-## Running JARVIS
+## Running VAJRA
 
-> For the comprehensive 2-minute video recording guide and technical viva script, see [docs/DAY_7_DEMO_SCRIPT.md](docs/DAY_7_DEMO_SCRIPT.md).
+> See [docs/PACKAGING.md](docs/PACKAGING.md) for standalone Electron + Python backend packaging and [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) for release acceptance criteria.
 
 ### 🚀 Primary Launchers
 
-- **`JARVIS.bat`** (Primary One-Click Desktop App): Double-click to launch the frameless Electron desktop HUD. Verifies Node.js, Python, Electron dependencies, and automatically ensures your Desktop shortcut is ready.
+- **`VAJRA.bat`** (Primary One-Click Desktop App): Double-click to launch the frameless Electron desktop HUD for VAJRA (Project JARVIS). Verifies Node.js, Python, Electron dependencies, and automatically ensures your Desktop shortcut is ready. (`JARVIS.bat` delegates directly to `VAJRA.bat` as a compatibility alias.)
 - **`JARVIS_SILENT.vbs`** (Silent Mode): Launches the desktop HUD directly in the background with zero command prompt window.
 - **`run.bat`** (Developer & CLI Runner): Unified CLI launcher for terminal (`run.bat --cli`), voice-only (`run.bat --voice`), and diagnostics (`run.bat --check`).
 
