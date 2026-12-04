@@ -659,9 +659,9 @@ class AnalyzeCameraTool(BaseTool):
 
             result = analyze_camera_image(prompt=prompt, image_path=image_path)
             return ToolResult(
-                success=True,
+                success=bool(result.get("success")),
                 data=result,
-                message=result["analysis"],
+                message=result.get("analysis") or result.get("error", "Camera analysis failed."),
             )
         except Exception as exc:
             logger.exception("AnalyzeCameraTool execution failed: %s", exc)

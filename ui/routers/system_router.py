@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse
@@ -309,6 +309,13 @@ class MissionRequest(BaseModel):
     attachments: List[str] = Field(default_factory=list)
 
 
+class VisionConsentRequest(BaseModel):
+    """Explicit user choice to allow or revoke session-scoped vision consent."""
+
+    granted: bool
+    scope: Literal["screen", "camera"] = "screen"
+
+
 class CameraAnalyzeRequest(BaseModel):
     """Payload schema to analyze a webcam frame captured in the HUD or local camera."""
 
@@ -319,6 +326,10 @@ class CameraAnalyzeRequest(BaseModel):
     )
     image_b64: Optional[str] = None
     image_path: Optional[str] = None
+    consent_granted: bool = Field(
+        default=False,
+        description="Explicit acknowledgement that the user granted camera permission in the HUD.",
+    )
 
 
 class OrganizeRequest(BaseModel):
@@ -437,10 +448,31 @@ async def create_mission(req: MissionRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to start mission: {exc}") from exc
 
 
+@router.post("/api/vision/consent", dependencies=[Depends(require_privileged_auth)])
+async def api_vision_consent(req: VisionConsentRequest) -> Dict[str, Any]:
+    """Grant or revoke screen or camera consent for this running session."""
+    from vision.privacy import vision_privacy_guard
+
+    if req.granted:
+        vision_privacy_guard.grant_consent(req.scope)
+    else:
+        vision_privacy_guard.revoke_consent(req.scope)
+    return {
+        "success": True,
+        "scope": req.scope,
+        "consent_granted": vision_privacy_guard.has_consent(req.scope),
+    }
+
+
 @router.post("/api/camera/analyze", dependencies=[Depends(require_privileged_auth)])
 async def api_camera_analyze(req: CameraAnalyzeRequest) -> Dict[str, Any]:
     """Analyze a webcam snapshot uploaded from the HUD or captured locally via Gemini Vision."""
     try:
+        if not req.consent_granted:
+            raise HTTPException(
+                status_code=403,
+                detail="Camera analysis requires explicit user consent. Open the camera and grant browser permission first.",
+            )
         if req.image_path:
             from tools.safety import is_path_safe
             if not is_path_safe(req.image_path):
@@ -452,6 +484,7 @@ async def api_camera_analyze(req: CameraAnalyzeRequest) -> Dict[str, Any]:
             prompt=req.prompt,
             image_path=req.image_path,
             image_b64=req.image_b64,
+            consent_granted=req.consent_granted,
         )
         return result
     except HTTPException:

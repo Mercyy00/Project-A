@@ -7,7 +7,7 @@ Implements Task 20:
 - Autonomous look-decide-act loop with step budget, state verification, and recovery.
 - Rigorous safety guardrails:
   1. Instant emergency kill-switch halt (tools.guard.is_stopped() & Ctrl+Alt+Q).
-  2. Privacy mode check (VISION_PAUSED=1).
+  2. Explicit screen consent check and emergency privacy mode check (VISION_PAUSED=1).
   3. Prohibited destructive action filter (rmdir, format, bulk deletion).
   4. Automatic monitor coordinate and DPI awareness scaling.
 """
@@ -82,19 +82,24 @@ class GuiAgent:
 
     def capture_screen(self, step_idx: int = 0) -> Tuple[Path, int, int, int, int]:
         """Captures active screen snapshot and returns path and monitor bounds."""
-        target_path = TEMP_VISION_DIR / f"gui_loop_step_{step_idx}_{int(time.time())}.png"
-        orig_left, orig_top = 0, 0
-        orig_width, orig_height = 1920, 1080
+        from vision.privacy import vision_privacy_guard
+        vision_privacy_guard.begin_capture("screen")
+        try:
+            target_path = TEMP_VISION_DIR / f"gui_loop_step_{step_idx}_{int(time.time())}.png"
+            orig_left, orig_top = 0, 0
+            orig_width, orig_height = 1920, 1080
 
-        with mss.mss() as sct:
-            monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-            orig_left, orig_top = monitor["left"], monitor["top"]
-            orig_width, orig_height = monitor["width"], monitor["height"]
-            sct_img = sct.grab(monitor)
-            img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
-            img.save(str(target_path))
+            with mss.mss() as sct:
+                monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                orig_left, orig_top = monitor["left"], monitor["top"]
+                orig_width, orig_height = monitor["width"], monitor["height"]
+                sct_img = sct.grab(monitor)
+                img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
+                img.save(str(target_path))
 
-        return target_path, orig_left, orig_top, orig_width, orig_height
+            return target_path, orig_left, orig_top, orig_width, orig_height
+        finally:
+            vision_privacy_guard.end_capture("screen")
 
     def decide_next_action(
         self,
@@ -104,6 +109,11 @@ class GuiAgent:
         img_dimensions: Tuple[int, int],
     ) -> Dict[str, Any]:
         """Prompts Gemini with screenshot and step history to determine the single next GUI action."""
+        from vision.privacy import vision_privacy_guard
+        allowed, reason = vision_privacy_guard.can_capture(scope="screen")
+        if not allowed:
+            raise PermissionError(reason or "Screen vision is not permitted.")
+
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key or api_key.strip() in ("", "your_gemini_api_key_here"):
             raise ValueError("GEMINI_API_KEY is not configured in .env.")
@@ -163,10 +173,10 @@ class GuiAgent:
         step_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         """Executes the full look-decide-act loop until completion, step limit, or emergency stop."""
-        if os.getenv("VISION_PAUSED", "0") == "1":
-            raise PermissionError(
-                "Screen vision is currently paused by user privacy mode (VISION_PAUSED=1)."
-            )
+        from vision.privacy import vision_privacy_guard
+        allowed, reason = vision_privacy_guard.can_capture(scope="screen")
+        if not allowed:
+            raise PermissionError(reason or "Screen vision is not permitted.")
 
         if not goal or not str(goal).strip():
             raise ValueError("Goal parameter must be a non-empty string.")

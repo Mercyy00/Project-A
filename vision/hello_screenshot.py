@@ -42,6 +42,8 @@ def capture_hello_screenshot() -> Tuple[str, Tuple[int, int]]:
     Raises:
         RuntimeError: If screen capture or image writing fails.
     """
+    from vision.privacy import vision_privacy_guard
+    vision_privacy_guard.begin_capture("screen")
     try:
         _ensure_desktop_access()
         TEMP_VISION_DIR.mkdir(parents=True, exist_ok=True)
@@ -71,9 +73,14 @@ def capture_hello_screenshot() -> Tuple[str, Tuple[int, int]]:
     except Exception as exc:
         logger.exception("Failed to capture hello screenshot: %s", exc)
         raise RuntimeError(f"Failed to capture hello screenshot: {exc}") from exc
+    finally:
+        vision_privacy_guard.end_capture("screen")
 
 
 if __name__ == "__main__":
+    # Running this utility directly is an explicit one-time request for a screenshot.
+    from vision.privacy import vision_privacy_guard
+    vision_privacy_guard.grant_consent("screen")
     try:
         path, dimensions = capture_hello_screenshot()
         sys.exit(0)

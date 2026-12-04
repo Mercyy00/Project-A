@@ -27,6 +27,16 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
+
+def _require_vision_permission() -> None:
+    """Apply the same pause and explicit-consent policy to every screen workflow."""
+    from vision.privacy import vision_privacy_guard
+
+    allowed, reason = vision_privacy_guard.can_capture()
+    if not allowed:
+        raise PermissionError(reason or "Screen vision is not permitted.")
+
+
 # Set Process DPI Awareness on Windows at import time
 if os.name == "nt":
     try:
@@ -152,11 +162,7 @@ def take_screenshot(
     global _LAST_SCREENSHOT_PATH, _LAST_SCREENSHOT_TIME
     from vision.privacy import vision_privacy_guard
 
-    allowed, reason = vision_privacy_guard.can_capture()
-    if not allowed:
-        raise PermissionError(reason or "Screen capture is currently paused by user privacy mode.")
-
-    vision_privacy_guard.emit_indicator(True, "screen")
+    vision_privacy_guard.begin_capture("screen")
     _ensure_desktop_access()
 
     # Day 7: Active window cropping with fallback to full display
@@ -234,6 +240,8 @@ def take_screenshot(
         raise
     except Exception as exc:
         raise RuntimeError(f"Failed to capture screenshot: {exc}") from exc
+    finally:
+        vision_privacy_guard.end_capture("screen")
 
 
 def describe_screen(
@@ -271,10 +279,7 @@ def describe_screen(
     """
     global _LAST_SCREENSHOT_PATH, _LAST_SCREENSHOT_TIME
 
-    if os.getenv("VISION_PAUSED", "0") == "1":
-        raise PermissionError(
-            "Screen vision is currently paused by user privacy mode (VISION_PAUSED=1)."
-        )
+    _require_vision_permission()
 
     if not question or not str(question).strip():
         raise ValueError("Question must be a non-empty string.")
@@ -363,10 +368,7 @@ def explain_screen_error(
         ValueError: If GEMINI_API_KEY is missing.
         RuntimeError: If screenshot or vision inference fails.
     """
-    if os.getenv("VISION_PAUSED", "0") == "1":
-        raise PermissionError(
-            "Screen vision is currently paused by user privacy mode (VISION_PAUSED=1)."
-        )
+    _require_vision_permission()
 
     prompt = (
         "If there is an error message on the screen, quote it exactly, "
@@ -405,10 +407,7 @@ def locate_element(
         ValueError: If description is empty or GEMINI_API_KEY is missing.
         RuntimeError: If vision inference fails.
     """
-    if os.getenv("VISION_PAUSED", "0") == "1":
-        raise PermissionError(
-            "Screen vision is currently paused by user privacy mode (VISION_PAUSED=1)."
-        )
+    _require_vision_permission()
 
     if not description or not str(description).strip():
         raise ValueError("Description must be a non-empty string.")
@@ -537,10 +536,7 @@ def do_on_screen(goal: str, max_steps: int = 5) -> str:
         PermissionError: If VISION_PAUSED=1 privacy mode is active.
         ValueError: If goal is empty or GEMINI_API_KEY is missing.
     """
-    if os.getenv("VISION_PAUSED", "0") == "1":
-        raise PermissionError(
-            "Screen vision is currently paused by user privacy mode (VISION_PAUSED=1)."
-        )
+    _require_vision_permission()
 
     if not goal or not str(goal).strip():
         raise ValueError("Goal must be a non-empty string.")
@@ -690,10 +686,7 @@ def explain_code_on_screen(
         PermissionError: If VISION_PAUSED=1 privacy mode is active.
         ValueError: If task is not 'explain' or 'fix', or if GEMINI_API_KEY is missing.
     """
-    if os.getenv("VISION_PAUSED", "0") == "1":
-        raise PermissionError(
-            "Screen vision is currently paused by user privacy mode (VISION_PAUSED=1)."
-        )
+    _require_vision_permission()
 
     task_normalized = task.strip().lower()
     if task_normalized not in ("explain", "fix"):

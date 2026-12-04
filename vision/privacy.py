@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import time
+import threading
 from typing import Callable, List, Optional
 from pydantic import BaseModel, Field
 
@@ -34,9 +35,12 @@ class VisionPrivacyGuard:
 
     def __init__(self, policy: Optional[VisionPrivacyPolicy] = None) -> None:
         self.policy: VisionPrivacyPolicy = policy or VisionPrivacyPolicy()
-        self._consent_granted: bool = True
+        # Consent is opt-in: importing the vision package never authorizes capture.
+        self._consent_granted: dict[str, bool] = {"screen": False, "camera": False}
         self._indicator_listeners: List[Callable[[bool, str], None]] = []
         self.capture_active: bool = False
+        self._indicator_lock = threading.RLock()
+        self._active_captures = 0
 
     def is_paused(self) -> bool:
         """Return True if vision is paused by runtime toggle or `VISION_PAUSED=1`."""
@@ -46,32 +50,71 @@ class VisionPrivacyGuard:
     def pause(self) -> None:
         """Pause all screen and camera captures."""
         self.policy.paused = True
-        self.emit_indicator(False, "paused")
+        with self._indicator_lock:
+            capture_in_progress = self._active_captures > 0
+        if not capture_in_progress:
+            self.emit_indicator(False, "paused")
 
     def resume(self) -> None:
         """Resume screen and camera captures."""
         self.policy.paused = False
 
-    def grant_consent(self) -> None:
-        """Record explicit user consent for visual capture."""
-        self._consent_granted = True
+    def grant_consent(self, scope: str = "screen") -> None:
+        """Record explicit consent for one vision scope: `screen` or `camera`."""
+        if scope not in self._consent_granted:
+            raise ValueError("Consent scope must be 'screen' or 'camera'.")
+        self._consent_granted[scope] = True
 
-    def revoke_consent(self) -> None:
-        """Revoke user consent for visual capture."""
-        self._consent_granted = False
-        self.emit_indicator(False, "consent_revoked")
+    def revoke_consent(self, scope: str = "screen") -> None:
+        """Revoke consent for one vision scope without hiding an active capture."""
+        if scope not in self._consent_granted:
+            raise ValueError("Consent scope must be 'screen' or 'camera'.")
+        self._consent_granted[scope] = False
+        with self._indicator_lock:
+            capture_in_progress = self._active_captures > 0
+        if not capture_in_progress:
+            self.emit_indicator(False, f"{scope}_consent_revoked")
 
-    def has_consent(self) -> bool:
-        """Return True if consent is granted or not required by policy."""
-        return (not self.policy.require_consent) or self._consent_granted
+    def has_consent(self, scope: str = "screen") -> bool:
+        """Return True if consent is granted or not required for this scope."""
+        if scope not in self._consent_granted:
+            raise ValueError("Consent scope must be 'screen' or 'camera'.")
+        return (not self.policy.require_consent) or self._consent_granted[scope]
 
-    def can_capture(self) -> tuple[bool, Optional[str]]:
-        """Check pause and consent gates before capturing any frame."""
+    def can_capture(
+        self, *, consent_granted: bool = False, scope: str = "screen"
+    ) -> tuple[bool, Optional[str]]:
+        """Check pause and consent gates before capturing or analyzing a frame.
+
+        `consent_granted` is a one-operation acknowledgement supplied by a UI
+        that has just obtained the user's permission (for example, browser
+        camera permission). It does not persist consent for later operations.
+        """
         if self.is_paused():
-            return False, "Vision capture is paused (VISION_PAUSED)."
-        if not self.has_consent():
+            return False, "Vision capture is paused by user privacy mode (VISION_PAUSED=1)."
+        if not self.has_consent(scope) and not consent_granted:
             return False, "Vision capture requires explicit user consent."
         return True, None
+
+    def begin_capture(self, source: str = "screen", *, consent_granted: bool = False) -> None:
+        """Start a capture session and turn on the indicator for its lifetime."""
+        scope = "camera" if source == "camera" else "screen"
+        allowed, reason = self.can_capture(consent_granted=consent_granted, scope=scope)
+        if not allowed:
+            raise PermissionError(reason or "Vision capture is not permitted.")
+        with self._indicator_lock:
+            self._active_captures += 1
+            first_capture = self._active_captures == 1
+        if first_capture:
+            self.emit_indicator(True, source)
+
+    def end_capture(self, source: str = "screen") -> None:
+        """End a capture session and clear the indicator after the last session."""
+        with self._indicator_lock:
+            self._active_captures = max(0, self._active_captures - 1)
+            last_capture = self._active_captures == 0
+        if last_capture:
+            self.emit_indicator(False, source)
 
     def register_indicator(self, listener: Callable[[bool, str], None]) -> None:
         """Register a HUD/tray capture indicator callback `(active, source)`."""
